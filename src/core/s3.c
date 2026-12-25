@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "http.h"
+#include "httpget.h"
 #include "s3.h"
 #include "sigv4.h"
 
@@ -85,10 +86,12 @@ static int s3_encoded_path(s3_ctx *ctx, const char *key, amisnap_buf *out)
  * must already be NUL-terminated (s3_encoded_path()'s own output
  * shape) and `canonical_query_string` may be "" (never NULL). Always
  * signs exactly host + x-amz-content-sha256 + x-amz-date -- the
- * minimum SigV4 needs and all any AmiSnap S3 request ever sends. */
-static int s3_build_signed(s3_ctx *ctx, const char *method, const char *canonical_uri,
-                            const char *canonical_query_string, const char *payload_hash_hex,
-                            const void *body, size_t body_len, amisnap_buf *out)
+ * minimum SigV4 needs. `range` (NULL for none) goes out unsigned, which
+ * SigV4 allows for any header but host and x-amz-*. */
+static int s3_build_signed_range(s3_ctx *ctx, const char *method, const char *canonical_uri,
+                                  const char *canonical_query_string, const char *payload_hash_hex,
+                                  const char *range, const void *body, size_t body_len,
+                                  amisnap_buf *out)
 {
     char date_time[17];
     char date[9];
@@ -152,14 +155,25 @@ static int s3_build_signed(s3_ctx *ctx, const char *method, const char *canonica
         http_hdrs[2].name = "Authorization";
         http_hdrs[2].value = (const char *)authz.data;
 
+        http_hdrs[3].name = "Range";
+        http_hdrs[3].value = range;
+
         amisnap_buf_init(out);
         rc = amisnap_http_build_request(out, method, path_and_query, ctx->host_header,
-                                         http_hdrs, 3, body, body_len);
+                                         http_hdrs, range ? 4 : 3, body, body_len);
         free(path_and_query);
     }
     amisnap_buf_free(&authz);
     if (rc != AMISNAP_OK) { amisnap_buf_free(out); return rc; }
     return AMISNAP_OK;
+}
+
+static int s3_build_signed(s3_ctx *ctx, const char *method, const char *canonical_uri,
+                            const char *canonical_query_string, const char *payload_hash_hex,
+                            const void *body, size_t body_len, amisnap_buf *out)
+{
+    return s3_build_signed_range(ctx, method, canonical_uri, canonical_query_string,
+                                 payload_hash_hex, NULL, body, body_len, out);
 }
 
 /* --- request/response exchange, with one-retry-on-stale-keep-alive --
@@ -305,6 +319,41 @@ static int s3_get(amisnap_backend *be, const char *key, amisnap_buf *out)
     amisnap_buf_init(&resp.body);
     amisnap_http_response_free(&resp);
     return AMISNAP_OK;
+}
+
+static int s3_get_range(void *ctx_v, const char *key, const char *range,
+                        amisnap_http_response *resp)
+{
+    s3_ctx *ctx = (s3_ctx *)ctx_v;
+    amisnap_buf path, req;
+    int rc;
+
+    rc = s3_encoded_path(ctx, key, &path);
+    if (rc != AMISNAP_OK) return rc;
+    rc = s3_build_signed_range(ctx, "GET", (const char *)path.data, "", UNSIGNED_PAYLOAD, range,
+                               NULL, 0, &req);
+    amisnap_buf_free(&path);
+    if (rc != AMISNAP_OK) return rc;
+    rc = s3_exchange(ctx, &req, resp);
+    amisnap_buf_free(&req);
+    return rc;
+}
+
+static int s3_get_begin(amisnap_backend *be, const char *key, void **handle_out)
+{
+    return amisnap_httpget_begin(s3_get_range, be->ctx, key, handle_out);
+}
+
+static int s3_get_read(amisnap_backend *be, void *handle, void *dst, size_t want, size_t *got)
+{
+    (void)be;
+    return amisnap_httpget_read(handle, dst, want, got);
+}
+
+static void s3_get_end(amisnap_backend *be, void *handle)
+{
+    (void)be;
+    amisnap_httpget_end(handle);
 }
 
 static int s3_exists(amisnap_backend *be, const char *key)
@@ -917,6 +966,7 @@ static void s3_close(amisnap_backend *be)
 static const amisnap_backend_ops s3_ops = {
     s3_put, s3_get, s3_exists, s3_list, s3_remove, s3_mkcol,
     s3_put_begin, s3_put_append, s3_put_finish, s3_put_abort,
+    s3_get_begin, s3_get_read, s3_get_end,
     s3_close
 };
 

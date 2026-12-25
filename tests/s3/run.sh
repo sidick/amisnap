@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 "$CC" -std=c99 -O2 -Wall -Wextra -Werror -I"$ROOT/src/core" -I"$WEBDAV_DIR" \
-    "$ROOT/src/core/tlv.c" "$ROOT/src/core/http.c" "$ROOT/src/core/sha256.c" \
+    "$ROOT/src/core/tlv.c" "$ROOT/src/core/http.c" "$ROOT/src/core/httpget.c" "$ROOT/src/core/sha256.c" \
     "$ROOT/src/core/hmac_sha256.c" "$ROOT/src/core/sigv4.c" "$ROOT/src/core/s3.c" \
     "$WEBDAV_DIR/posix_transport.c" "$HERE/live_test.c" \
     -o "$BIN"

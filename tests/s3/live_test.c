@@ -108,6 +108,30 @@ int main(int argc, char **argv)
     /* streaming upload (buffered whole-chunk PUT at finish -- s3.c has
      * no real chunked-request-body path, see s3.c's own doc comment on
      * why) against a real server. */
+    /* streaming get, across several of its Range requests */
+    {
+        size_t n = 200001, k, off = 0, r = 0, ok = 1;
+        unsigned char *big = (unsigned char *)malloc(n), part[7001];
+
+        for (k = 0; k < n; k++) big[k] = (unsigned char)(k * 7 + k / 251);
+        CHECK(amisnap_backend_put(&be, "objects/ab/ranged", big, n) == AMISNAP_OK);
+        CHECK(amisnap_backend_get_begin(&be, "objects/ab/ranged", &handle) == AMISNAP_OK);
+        do {
+            CHECK(amisnap_backend_get_read(&be, handle, part, sizeof(part), &r) == AMISNAP_OK);
+            if (off + r > n || memcmp(big + off, part, r) != 0) { ok = 0; break; }
+            off += r;
+        } while (r == sizeof(part));
+        CHECK(ok && off == n);
+        amisnap_backend_get_end(&be, handle);
+        CHECK(amisnap_backend_put(&be, "objects/ab/ranged", "", 0) == AMISNAP_OK);
+        CHECK(amisnap_backend_get_begin(&be, "objects/ab/ranged", &handle) == AMISNAP_OK);
+        CHECK(amisnap_backend_get_read(&be, handle, part, sizeof(part), &r) == AMISNAP_OK && r == 0);
+        amisnap_backend_get_end(&be, handle);
+        CHECK(amisnap_backend_remove(&be, "objects/ab/ranged") == AMISNAP_OK);
+        CHECK(amisnap_backend_get_begin(&be, "objects/ab/ranged", &handle) == AMISNAP_ERR_NOT_FOUND);
+        free(big);
+    }
+
     CHECK(amisnap_backend_put_begin(&be, "objects/cd/chunked", &handle) == AMISNAP_OK);
     CHECK(amisnap_backend_put_append(&be, handle, "hello ", 6) == AMISNAP_OK);
     CHECK(amisnap_backend_put_append(&be, handle, "world", 5) == AMISNAP_OK);

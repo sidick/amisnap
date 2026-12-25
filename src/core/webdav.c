@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "http.h"
+#include "httpget.h"
 #include "base64.h"
 #include "webdav.h"
 
@@ -497,6 +498,39 @@ static int webdav_get(amisnap_backend *be, const char *key, amisnap_buf *out)
     return AMISNAP_OK;
 }
 
+static int webdav_get_range(void *ctx, const char *key, const char *range,
+                            amisnap_http_response *resp)
+{
+    amisnap_http_header hdr;
+    amisnap_buf req;
+    int rc;
+
+    hdr.name = "Range";
+    hdr.value = range;
+    rc = webdav_build((webdav_ctx *)ctx, "GET", key, &hdr, 1, NULL, 0, &req);
+    if (rc != AMISNAP_OK) return rc;
+    rc = webdav_exchange((webdav_ctx *)ctx, &req, resp);
+    amisnap_buf_free(&req);
+    return rc;
+}
+
+static int webdav_get_begin(amisnap_backend *be, const char *key, void **handle_out)
+{
+    return amisnap_httpget_begin(webdav_get_range, be->ctx, key, handle_out);
+}
+
+static int webdav_get_read(amisnap_backend *be, void *handle, void *dst, size_t want, size_t *got)
+{
+    (void)be;
+    return amisnap_httpget_read(handle, dst, want, got);
+}
+
+static void webdav_get_end(amisnap_backend *be, void *handle)
+{
+    (void)be;
+    amisnap_httpget_end(handle);
+}
+
 static int webdav_exists(amisnap_backend *be, const char *key)
 {
     webdav_ctx *ctx = (webdav_ctx *)be->ctx;
@@ -757,6 +791,7 @@ static void webdav_close(amisnap_backend *be)
 static const amisnap_backend_ops webdav_ops = {
     webdav_put, webdav_get, webdav_exists, webdav_list, webdav_remove, webdav_mkcol,
     webdav_put_begin, webdav_put_append, webdav_put_finish, webdav_put_abort,
+    webdav_get_begin, webdav_get_read, webdav_get_end,
     webdav_close
 };
 

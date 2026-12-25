@@ -90,6 +90,15 @@ typedef struct {
     int (*put_finish)(amisnap_backend *be, void *handle);
     void (*put_abort)(amisnap_backend *be, void *handle);
 
+    /* Streaming counterpart to `get`. get_begin() returns
+     * AMISNAP_ERR_NOT_FOUND for a missing key. get_read() fills `dst` with
+     * `want` bytes, fewer only at the end of the object. get_end() frees
+     * the handle, at any point. Any time may pass between calls, and other
+     * operations may be made on the backend, except changing `key`. */
+    int (*get_begin)(amisnap_backend *be, const char *key, void **handle_out);
+    int (*get_read)(amisnap_backend *be, void *handle, void *dst, size_t want, size_t *got);
+    void (*get_end)(amisnap_backend *be, void *handle);
+
     void (*close)(amisnap_backend *be);
 } amisnap_backend_ops;
 
@@ -155,6 +164,22 @@ static inline int amisnap_backend_put_finish(amisnap_backend *be, void *handle)
 static inline void amisnap_backend_put_abort(amisnap_backend *be, void *handle)
 {
     be->ops->put_abort(be, handle);
+}
+
+static inline int amisnap_backend_get_begin(amisnap_backend *be, const char *key, void **handle_out)
+{
+    return be->ops->get_begin(be, key, handle_out);
+}
+
+static inline int amisnap_backend_get_read(amisnap_backend *be, void *handle, void *dst,
+                                            size_t want, size_t *got)
+{
+    return be->ops->get_read(be, handle, dst, want, got);
+}
+
+static inline void amisnap_backend_get_end(amisnap_backend *be, void *handle)
+{
+    be->ops->get_end(be, handle);
 }
 
 #endif /* AMISNAP_BACKEND_H */

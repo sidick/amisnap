@@ -395,6 +395,33 @@ static int dir_mkcol(amisnap_backend *be, const char *key)
     return mkdir_p(path);
 }
 
+static int dir_get_begin(amisnap_backend *be, const char *key, void **handle_out)
+{
+    dir_ctx *ctx = (dir_ctx *)be->ctx;
+    char path[AMISNAP_BACKEND_DIR_MAX_PATH];
+    FILE *f;
+    int rc = join_path(ctx, key, path, sizeof(path));
+
+    if (rc != AMISNAP_OK) return rc;
+    f = fopen(path, "rb");
+    if (!f) return (errno == ENOENT) ? AMISNAP_ERR_NOT_FOUND : AMISNAP_ERR_IO;
+    *handle_out = f;
+    return AMISNAP_OK;
+}
+
+static int dir_get_read(amisnap_backend *be, void *handle, void *dst, size_t want, size_t *got)
+{
+    (void)be;
+    *got = fread(dst, 1, want, (FILE *)handle);
+    return (*got < want && ferror((FILE *)handle)) ? AMISNAP_ERR_IO : AMISNAP_OK;
+}
+
+static void dir_get_end(amisnap_backend *be, void *handle)
+{
+    (void)be;
+    fclose((FILE *)handle);
+}
+
 static void dir_close(amisnap_backend *be)
 {
     dir_ctx *ctx = (dir_ctx *)be->ctx;
@@ -409,6 +436,7 @@ static void dir_close(amisnap_backend *be)
 static const amisnap_backend_ops dir_ops = {
     dir_put, dir_get, dir_exists, dir_list, dir_remove, dir_mkcol,
     dir_put_begin, dir_put_append, dir_put_finish, dir_put_abort,
+    dir_get_begin, dir_get_read, dir_get_end,
     dir_close
 };
 

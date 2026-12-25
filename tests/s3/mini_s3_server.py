@@ -75,14 +75,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.rfile.read(int(cl))
         return b""
 
-    def _respond(self, code, body=b"", content_type=None):
+    def _respond(self, code, body=b"", content_type=None, content_range=None):
         self.send_response(code)
         if content_type:
             self.send_header("Content-Type", content_type)
+        if content_range:
+            self.send_header("Content-Range", content_range)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
             self.wfile.write(body)
+
+    def _respond_file(self, data):
+        """200, or 206 for a single "bytes=A-B" range (RFC 7233)."""
+        m = re.match(r"bytes=(\d+)-(\d+)$", self.headers.get("Range", ""))
+        if not m:
+            self._respond(200, data)
+            return
+        first, last = int(m.group(1)), min(int(m.group(2)), len(data) - 1)
+        if first >= len(data):
+            self._respond(416)
+            return
+        self._respond(206, data[first:last + 1],
+                      content_range="bytes %d-%d/%d" % (first, last, len(data)))
 
     def _verify_sigv4(self, method, canonical_uri, canonical_query_string, body_len):
         """Recomputes the canonical request/string-to-sign/signature
@@ -204,7 +219,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._respond(200)
             else:
                 with open(fs_path, "rb") as f:
-                    self._respond(200, f.read())
+                    self._respond_file(f.read())
             return
 
         if method == "DELETE":
