@@ -22,6 +22,9 @@ will follow the project's usual `VERSION.REVISION` scheme
 - **Restore plan**: `RESTORE` checks the free space and what is in the way
   before it writes anything, and `DRYRUN` lists every change it would make.
   See [RESTORE](CLI-Reference.md#restore).
+- **`COMPARE`**: lists what was added, removed or changed on the disk since a
+  snapshot, or between two snapshots. See
+  [COMPARE](CLI-Reference.md#compare).
 - `RESTORE` with a `SUBTREE=` that isn't in the snapshot is now an error.
 - Fixed: `RESTORE` over existing files stopped at the first one protected
   from deletion.

@@ -67,7 +67,13 @@ typedef struct {
     int has_exclude;
     const amisnap_exclude_list *exclude; /* writing: NULL = no rules */
     size_t exclude_count;                /* reading: how many */
+    const uint8_t *body;                 /* reading: for amisnap_manifest_exclude() */
+    size_t body_len;
 } amisnap_volume_meta;
+
+/* The rules of a volume just read, as a copy; free it. None if there is no
+ * VOL_EXCLUDE. Returns AMISNAP_OK or AMISNAP_ERR_NOMEM. */
+int amisnap_manifest_exclude(const amisnap_volume_meta *vol, amisnap_exclude_list *out);
 
 /* --- Writer --- */
 

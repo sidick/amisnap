@@ -265,6 +265,9 @@ static int process_entry(scan_ctx *ctx, BPTR dir, struct ExAllData *ead, LONG ty
         entry.gid = ead->ed_OwnerGID;
     }
 
+    if (visitor->wants && !visitor->wants(visitor->user, path_buf, child_len))
+        return 0;
+
     if (exclude && amisnap_exclude_match(exclude, path_buf, child_len,
                                           entry.type == AMISNAP_ETYPE_DIR)) {
         if (entry.type == AMISNAP_ETYPE_DIR)

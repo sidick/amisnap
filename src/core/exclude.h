@@ -80,6 +80,10 @@ typedef struct {
  * list). */
 int amisnap_exclude_parse(const char *text, size_t len, amisnap_exclude_list *out);
 
+/* Adds one rule, as docs/format.md's VOL_EXCLUDE has it. `rule` has room for
+ * a NUL after its `len` bytes, is written to, and must outlive `list`. */
+int amisnap_exclude_add(amisnap_exclude_list *list, char *rule, size_t len);
+
 void amisnap_exclude_free(amisnap_exclude_list *list);
 
 /* Does any pattern in `list` match `path` (scan.c's format.md-style

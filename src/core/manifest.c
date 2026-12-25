@@ -337,6 +337,8 @@ static int decode_volume(const uint8_t *value, size_t valuelen, amisnap_volume_m
     int have_root = 0;
 
     memset(out, 0, sizeof(*out));
+    out->body = value;
+    out->body_len = valuelen;
     amisnap_cursor_init(&c, value, valuelen);
 
     while ((rc = amisnap_cursor_field(&c, &tag, &fval, &flen)) == 1) {
@@ -387,6 +389,34 @@ static int decode_volume(const uint8_t *value, size_t valuelen, amisnap_volume_m
     if (rc != 0) return rc;
     if (!have_root) return AMISNAP_ERR_MISSING_FIELD;
     return AMISNAP_OK;
+}
+
+int amisnap_manifest_exclude(const amisnap_volume_meta *vol, amisnap_exclude_list *out)
+{
+    amisnap_cursor c;
+    uint16_t tag;
+    const uint8_t *fval, *rule;
+    size_t flen, len;
+    char *p;
+    int rc;
+
+    memset(out, 0, sizeof(*out));
+    if (vol->exclude_count == 0) return AMISNAP_OK;
+    p = out->raw = (char *)malloc(vol->body_len); /* a rule's own header leaves room for its NUL */
+    if (!p) return AMISNAP_ERR_NOMEM;
+    amisnap_cursor_init(&c, vol->body, vol->body_len);
+    while ((rc = amisnap_cursor_field(&c, &tag, &fval, &flen)) == 1) {
+        if (tag != TAG_VOL_EXCLUDE) continue;
+        rc = amisnap_decode_string(fval, flen, &rule, &len);
+        if (rc == AMISNAP_OK && len > 0) {
+            memcpy(p, rule, len);
+            rc = amisnap_exclude_add(out, p, len);
+            p += len + 1;
+        }
+        if (rc != AMISNAP_OK) break;
+    }
+    if (rc != AMISNAP_OK) amisnap_exclude_free(out);
+    return rc;
 }
 
 static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, uint8_t hash[32],

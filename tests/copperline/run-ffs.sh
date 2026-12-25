@@ -227,6 +227,19 @@ EOF
     check_log plan-fits.log "^Restored .*: 3 dirs, 4 files (54 bytes), 0 links skipped"
     check_log plan-fits.log "^Links: 6 made, 0 of them as copies$"
     check_log plan-fits-show.log '^/E/hard type=-4 size=15 -> Restored:Full/D/orig '
+    # COMPARE: nothing right after SNAPSHOT and RESTORE, then what `links EDIT` did.
+    check_log compare-same.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log compare-restored.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log compare.log "^Added:    E/new$"
+    check_log compare.log "^Metadata: exclude (protection)$"
+    check_log compare-sub.log "^Compare .*: 1 added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log compare-none.log "there is no .nothere., then or now$"
+    check_log compare-against.log "^Not compared, .*: 3$"
+    check_log compare.log "^Changed:  D/orig (contents)$"
+    check_log compare.log "^Metadata: outside (comment)$"
+    check_log compare.log "^Removed:  x$"
+    check_log compare.log "^Compare .*: 1 added, 1 removed, 1 changed, 2 with other metadata, 5 the same$"
+    check_log compare-against.log "^Compare .*: 1 added, 1 removed, 1 changed, 2 with other metadata, 5 the same$"
     check_log protect.log "^Snapshot 0000ffff00000002 is now protected$"
     check_log list-protected.log "^0000ffff00000002 .*  protected$"
 
@@ -262,7 +275,7 @@ EOF
     rm -rf "$extract"; mkdir -p "$extract"
     "$XDFTOOL" "$work/Restored.adf" unpack "$extract" >/dev/null
     "$XDFTOOL" "$work/Repo.adf" unpack "$extract" >/dev/null
-    python3 "$ROOT/tests/cross/check_order.py" "$extract/Repo" 3 || fail=1
+    python3 "$ROOT/tests/cross/check_order.py" "$extract/Repo" 4 || fail=1
 
     if [ -f "$extract/Restored/root.txt" ]; then
         if ! grep -q "^root file content$" "$extract/Restored/root.txt"; then

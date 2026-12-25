@@ -21,6 +21,8 @@ links MAKE
 AmiSnap ACTION=SNAPSHOT SOURCE=Source:Links REPO=Repo: EXCLUDE=Source:Links/exclude LOG=Results:links-snapshot.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Links LOG=Results:links-restore.log
 links SHOW Restored:Links Results:links-show.log
+AmiSnap ACTION=COMPARE REPO=Repo: FULL LOG=Results:compare-same.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Links SNAPID=0000ffff00000002 FULL LOG=Results:compare-restored.log
 links SPOIL Restored:Links
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Links LOG=Results:links-restore2.log
 links SHOW Restored:Links Results:links-show2.log
@@ -45,3 +47,9 @@ links SPOIL Restored:Full WIPE
 links SPOIL 0 FILL
 AmiSnap ACTION=PROTECT REPO=Repo: LOG=Results:protect.log
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list-protected.log
+links SPOIL Source:Links EDIT
+AmiSnap ACTION=COMPARE REPO=Repo: LOG=Results:compare.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=source:links SUBTREE=e LOG=Results:compare-sub.log
+AmiSnap ACTION=COMPARE REPO=Repo: SUBTREE=nothere LOG=Results:compare-none.log
+AmiSnap ACTION=SNAPSHOT SOURCE=Source:Links REPO=Repo: LOG=Results:snapshot-edited.log
+AmiSnap ACTION=COMPARE REPO=Repo: SNAPID=0000ffff00000002 AGAINST=0000ffff00000003 LOG=Results:compare-against.log

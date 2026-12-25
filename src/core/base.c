@@ -42,7 +42,7 @@ int amisnap_base_open(amisnap_base *b, amisnap_backend *be, const amisnap_repo_s
         } else if (b->rec.kind == AMISNAP_MREC_VOLUME) {
             const amisnap_volume_meta *v = &b->rec.u.volume;
 
-            if (!amisnap_same_source((const uint8_t *)source, strlen(source),
+            if (source && !amisnap_same_source((const uint8_t *)source, strlen(source),
                                      v->vol_root, v->vol_root_len))
                 rc = AMISNAP_BASE_OTHER_SOURCE;
             else
@@ -108,7 +108,10 @@ const amisnap_entry_meta *amisnap_base_find(amisnap_base *b, const uint8_t *path
     while (b->have) {
         int c = amisnap_path_cmp(e->path, e->path_len, path, len);
 
-        if (c == 0) return e;
+        if (c == 0) {
+            b->yielded = 1;
+            return e;
+        }
         if (c > 0) return NULL;
         advance(b);
     }
@@ -129,6 +132,16 @@ const amisnap_entry_meta *amisnap_base_next_below(amisnap_base *b, const uint8_t
     while (b->have && amisnap_path_cmp(e->path, e->path_len, dir, len) <= 0)
         advance(b);
     if (!b->have || !is_below(e, dir, len)) return NULL;
+    b->yielded = 1;
+    return e;
+}
+
+const amisnap_entry_meta *amisnap_base_next_before(amisnap_base *b, const uint8_t *path, size_t len)
+{
+    const amisnap_entry_meta *e = &b->rec.u.entry;
+
+    if (!b->have || b->yielded) advance(b);
+    if (!b->have || (path && amisnap_path_cmp(e->path, e->path_len, path, len) >= 0)) return NULL;
     b->yielded = 1;
     return e;
 }

@@ -25,6 +25,27 @@ static int exclude_push(amisnap_exclude_list *out, const char *text, size_t len,
     return AMISNAP_OK;
 }
 
+int amisnap_exclude_add(amisnap_exclude_list *list, char *rule, size_t len)
+{
+    int dir_only = 0, anchored = 0;
+
+    if (len > 0 && rule[len - 1] == '/') {
+        dir_only = 1;
+        len--;
+    }
+    if (len > 0 && rule[0] == '/') {
+        anchored = 1;
+        rule++;
+        len--;
+    }
+    if (len == 0)
+        return AMISNAP_OK; /* just "/" or "//": nothing to match */
+    if (memchr(rule, '/', len))
+        anchored = 1;
+    rule[len] = '\0';
+    return exclude_push(list, rule, len, dir_only, anchored);
+}
+
 int amisnap_exclude_parse(const char *text, size_t len, amisnap_exclude_list *out)
 {
     char *p, *end;
@@ -46,8 +67,6 @@ int amisnap_exclude_parse(const char *text, size_t len, amisnap_exclude_list *ou
         char *nl = (char *)memchr(p, '\n', (size_t)(end - p));
         char *line_end = nl ? nl : end;
         char *ls = line_start, *le = line_end;
-        int dir_only = 0, anchored = 0;
-        char *scan;
         int rc;
 
         p = nl ? nl + 1 : end;
@@ -96,29 +115,8 @@ int amisnap_exclude_parse(const char *text, size_t len, amisnap_exclude_list *ou
             le = w;
         }
 
-        if (le > ls && le[-1] == '/') {
-            dir_only = 1;
-            le--;
-        }
-        if (ls >= le)
-            continue; /* pattern was just "/" -- nothing to match */
-
-        if (*ls == '/') {
-            anchored = 1;
-            ls++;
-        }
-        for (scan = ls; scan < le; scan++) {
-            if (*scan == '/') {
-                anchored = 1;
-                break;
-            }
-        }
-        if (ls >= le)
-            continue; /* pattern was just "/" with a trailing '/' too */
-
-        *le = '\0'; /* safe: within out->raw's own allocation, never read past by a later line */
-
-        rc = exclude_push(out, ls, (size_t)(le - ls), dir_only, anchored);
+        /* safe: the NUL goes within out->raw, never read past by a later line */
+        rc = amisnap_exclude_add(out, ls, (size_t)(le - ls));
         if (rc != AMISNAP_OK) {
             amisnap_exclude_free(out);
             return rc;

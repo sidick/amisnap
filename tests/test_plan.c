@@ -103,7 +103,7 @@ static void step_tests(void)
     old.comment = (const uint8_t *)"d"; old.comment_len = 1;
     TEST_CHECK(amisnap_plan_add(&p, &e, &old).action == AMISNAP_PLAN_SAME);
     old.comment = (const uint8_t *)"e";
-    TEST_CHECK(amisnap_plan_add(&p, &e, &old).diff == AMISNAP_PLAN_DIFF_COMMENT);
+    TEST_CHECK(amisnap_plan_add(&p, &e, &old).diff == AMISNAP_DIFF_COMMENT);
     TEST_CHECK(p.files == 5 && p.new_files == 1 && p.same_files == 2 && p.changed_files == 2);
 
     old = there(1, 0);

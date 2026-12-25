@@ -95,6 +95,9 @@ typedef struct {
     /* Optional: the link at `path` is not emitted. `ioerr` is why, or 0
      * for a hard link to a directory that this scan won't emit. */
     int (*on_link_skipped)(void *user, const char *path, size_t path_len, long ioerr);
+    /* Optional: 0 passes over the entry at `path`, and what is below it,
+     * without a word. */
+    int (*wants)(void *user, const char *path, size_t path_len);
 } amisnap_scan_visitor;
 
 /* Info()'s id_DiskType for the volume holding `root_path`, e.g. "DOS\7"

@@ -7,6 +7,7 @@
  *                            each other's kind in the snapshot
  * `links SPOIL <n> FILL`     fills Restored: until <n> blocks are free, or
  *                            does nothing if that isn't an OFS or FFS disk
+ * `links SPOIL <root> EDIT`   changes one thing about each of several files
  * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
  *
  * Never shipped -- same convention as this repo's own stage.c.
@@ -109,6 +110,23 @@ static void block(const char *root)
     sprintf(a, "%s/x", root); drawer(a);
 }
 
+static void edit(const char *root)
+{
+    struct DateStamp d;
+    char a[200];
+
+    sprintf(a, "%s/D/orig", root);
+    put(a, "LINKED contents"); /* as long, and as old */
+    SetComment((STRPTR)a, (STRPTR)"the original");
+    d.ds_Days = 1000; d.ds_Minute = 2; d.ds_Tick = 3;
+    SetFileDate((STRPTR)a, &d);
+    sprintf(a, "%s/E/new", root); put(a, "new");
+    sprintf(a, "%s/exclude", root); SetProtection((STRPTR)a, FIBF_DELETE);
+    sprintf(a, "%s/outside", root); SetComment((STRPTR)a, (STRPTR)"another");
+    sprintf(a, "%s/x", root); DeleteFile((STRPTR)a);
+    sprintf(a, "%s/Skip/more", root); put(a, "excluded");
+}
+
 static LONG free_blocks(void)
 {
     struct InfoData *id = AllocVec(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);
@@ -198,6 +216,7 @@ int main(int argc, char **argv)
     else if (argc == 3) spoil(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "WIPE") == 0) wipe(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "BLOCK") == 0) block(argv[2]);
+    else if (argc == 4 && strcmp(argv[3], "EDIT") == 0) edit(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "FILL") == 0) { unfill(); if (atol(argv[2]) > 0) fill(atol(argv[2])); }
     else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
         show(log, argv[2], "");

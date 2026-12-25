@@ -103,6 +103,23 @@ def main():
     check("second SNAPSHOT", amisnap("ACTION=SNAPSHOT", "SOURCE=Src:"), 0,
           r"4 dirs, 7 files \(7 unchanged, 0 failed\)")
     check("wrong passphrase", amisnap("ACTION=LIST"), 20, "cannot unlock", b"wrong")
+    held = {p: open(os.path.join(d, p), "rb").read() for d, _, names in os.walk(repo) for p in names}
+    check("COMPARE", amisnap("ACTION=COMPARE"), 0, "0 added, 0 removed, 0 changed, 0 with other metadata, 11 the same")
+    check("COMPARE FULL", amisnap("ACTION=COMPARE", "SOURCE=src:", "FULL"), 0, "11 the same")
+    extra = os.path.join(src, "zz-extra")
+    with open(extra, "w") as f:
+        f.write("new")
+    check("COMPARE, one more", amisnap("ACTION=COMPARE"), 5, r"Added:    zz-extra\s(?s:.*)1 added, 0 removed")
+    os.remove(extra)
+    ids = sorted(n[:16] for n in os.listdir(os.path.join(repo, "snapshots")))
+    check("COMPARE AGAINST", amisnap("ACTION=COMPARE", "SNAPID=" + ids[0], "AGAINST=" + ids[1]), 0,
+          "0 added, 0 removed, 0 changed, 0 with other metadata")  # the first run touched the drawers
+    check("COMPARE AGAINST none", amisnap("ACTION=COMPARE", "AGAINST=" + "0" * 40), 20, "cannot read snapshot 0{16} ")
+    check("COMPARE, both", amisnap("ACTION=COMPARE", "AGAINST=x", "SOURCE=Src:"), 10, "no SOURCE with it")
+    check("COMPARE, unknown source", amisnap("ACTION=COMPARE", "SOURCE=Repo:"), 20, "no snapshot of")
+    if held != {p: open(os.path.join(d, p), "rb").read() for d, _, names in os.walk(repo) for p in names}:
+        failed.append("COMPARE wrote")
+        print("FAIL: COMPARE changed the repository")
     check("PRUNE", amisnap("ACTION=PRUNE", "KEEP_LAST=1"), 0, "1 snapshots, 0 objects")
     # A damaged base must not reach the new snapshot. Here the MAC fails on
     # the first block, before anything was used.

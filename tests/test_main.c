@@ -14,6 +14,7 @@ void run_repo_lock_tests(void);
 void run_base_tests(void);
 void run_restore_tests(void);
 void run_plan_tests(void);
+void run_compare_tests(void);
 void run_verify_tests(void);
 void run_prune_tests(void);
 void run_crash_safety_tests(void);
@@ -53,6 +54,7 @@ int main(void)
     run_base_tests();
     run_restore_tests();
     run_plan_tests();
+    run_compare_tests();
     run_verify_tests();
     run_prune_tests();
     run_crash_safety_tests();

@@ -43,13 +43,13 @@ static unsigned differs(const amisnap_entry_meta *e, const amisnap_plan_old *old
     size_t comment_len = e->has_comment ? e->comment_len : 0;
     unsigned diff = 0;
 
-    if (e->type == AMISNAP_ETYPE_FILE && e->size != old->size) diff |= AMISNAP_PLAN_DIFF_SIZE;
+    if (e->type == AMISNAP_ETYPE_FILE && e->size != old->size) diff |= AMISNAP_DIFF_SIZE;
     if (e->date_days != old->date_days || e->date_mins != old->date_mins || e->date_ticks != old->date_ticks)
-        diff |= AMISNAP_PLAN_DIFF_DATE;
-    if ((e->prot ^ old->prot) & ~(uint32_t)AMISNAP_FIBF_ARCHIVE) diff |= AMISNAP_PLAN_DIFF_PROT;
+        diff |= AMISNAP_DIFF_DATE;
+    if ((e->prot ^ old->prot) & ~(uint32_t)AMISNAP_FIBF_ARCHIVE) diff |= AMISNAP_DIFF_PROT;
     if (comment_len != old->comment_len ||
         (comment_len && memcmp(e->comment, old->comment, comment_len) != 0))
-        diff |= AMISNAP_PLAN_DIFF_COMMENT;
+        diff |= AMISNAP_DIFF_COMMENT;
     return diff;
 }
 

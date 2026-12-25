@@ -20,6 +20,13 @@ To see what a restore would change, without changing anything:
 AmiSnap ACTION=RESTORE REPO=Backup:MyRepo DEST=Work: DRYRUN
 ```
 
+To see what an installer did to your system partition, take a snapshot
+before running it, and afterwards:
+
+```
+AmiSnap ACTION=COMPARE REPO=Backup:MyRepo SOURCE=Workbench:
+```
+
 No `INIT` step needed for a plain, unencrypted, uncompressed
 repository -- the first `SNAPSHOT` creates whatever it needs. This is
 Tier 1 (see [Destinations](Backends.md)): a local partition or a

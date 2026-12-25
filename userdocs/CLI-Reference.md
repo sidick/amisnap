@@ -10,11 +10,12 @@ quotes). The full template, verbatim from the binary itself:
 ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
 TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
-FORCE/S
+FORCE/S,AGAINST/K
 ```
 
-`ACTION` is one of `SNAPSHOT`, `RESTORE`, `LIST`, `VERIFY`, `PRUNE`,
-`PROTECT`, `UNPROTECT`, `APPLYUAEM`, `INIT`, `REKEY`, `BENCHMARK`, `HELP` (case-insensitive).
+`ACTION` is one of `SNAPSHOT`, `RESTORE`, `COMPARE`, `LIST`, `VERIFY`,
+`PRUNE`, `PROTECT`, `UNPROTECT`, `APPLYUAEM`, `INIT`, `REKEY`,
+`BENCHMARK`, `HELP` (case-insensitive).
 Each keyword below only does something for the actions it's listed
 under; giving it elsewhere is silently ignored, not an error, since one
 shared template covers every action (see "Why one template" at the end
@@ -36,7 +37,7 @@ etc.:
 | RC | Meaning |
 |----|---------|
 | 0 (`RETURN_OK`) | Full success. |
-| 5 (`RETURN_WARN`) | Completed, but something was degraded or skipped -- reported in the summary line, not fatal. E.g. some files failed to read, some links were skipped, some objects were missing on verify. |
+| 5 (`RETURN_WARN`) | Completed, but something was degraded or skipped -- reported in the summary line, not fatal. E.g. some files failed to read, some links were skipped, some objects were missing on verify. For `COMPARE`: something is different. |
 | 10 (`RETURN_ERROR`) | A usage/argument problem -- e.g. a required keyword missing, or `PRUNE` given both `SNAPID=` and `KEEP_LAST=`. |
 | 20 (`RETURN_FAIL`) | The operation could not run at all -- repository unreachable, out of memory, a corrupt/missing manifest, a wrong passphrase. |
 
@@ -178,6 +179,51 @@ in `DEST=` is replaced, even if it is protected from deletion.
 
 If `DEST=` is a URL, only the contents of files are restored: no metadata
 and no links.
+
+## COMPARE
+
+```
+AmiSnap ACTION=COMPARE REPO=<path> [SNAPID=<id>] [SOURCE=<path>]
+                       [SUBTREE=<path>] [FULL]
+AmiSnap ACTION=COMPARE REPO=<path> [SNAPID=<id>] AGAINST=<id>
+                       [SUBTREE=<path>]
+```
+
+Lists what has changed on the disk since a snapshot, for example after
+running an installer. It writes nothing, neither to the disk nor to the
+repository.
+
+```
+Comparing snapshot 0000ffff00000002 with what is now in "Work:"
+Changed:  Prefs/env (contents, 812 to 840 bytes, date)
+Added:    Libs/new.library
+Metadata: Tools/Edit (protection)
+Removed:  Tools/Old
+Compare 0000ffff00000002: 1 added, 1 removed, 1 changed, 1 with other metadata, 310 the same
+```
+
+- `SNAPID=` -- the snapshot to compare with. Without it, the newest one;
+  with `SOURCE=`, the newest of that source.
+- `SOURCE=` -- the directory to look at. Without it, the one the snapshot
+  was taken of. Give both to check a restored copy against its snapshot.
+- `SUBTREE=` -- only this file or directory. Upper and lower case don't
+  matter here.
+- `FULL` -- read every file. Without it, a file is only read if `SNAPSHOT`
+  would read it: something about it is different, or its archive bit is
+  clear. So a program that changes a file and puts the date and the archive
+  bit back is only found with `FULL`. On a filesystem that doesn't clear
+  the archive bit when a file is written, a change that keeps the size and
+  the date needs `FULL` too.
+- `AGAINST=<id>` -- compare with this later snapshot, not with the disk.
+  No file is read.
+
+A renamed file is listed as removed and added. What the snapshot's exclude
+rules left out isn't listed. Archive bits don't count, and drawers and
+links of which only the date is different are just counted. Owners are only
+compared if both sides have them.
+
+The return code is 0 if nothing is different, and 5 if something is or
+couldn't be read, so a script can use `IF WARN`.
 
 ## LIST
 

@@ -160,9 +160,17 @@ check_log plan-block.log "^Blocked: D -- a file has that name$"
 check_log plan-block.log "^AmiSnap: nothing was written$"
 check_log plan-block-show.log "^/D type=-3 size=10 "
 check_log plan-block-show.log "^Restored:Block/E: missing$"
+# COMPARE: nothing right after SNAPSHOT and RESTORE, then what `links EDIT` did.
+check_log compare-same.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+check_log compare-restored.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+check_log compare.log "^Added:    E/new$"
+check_log compare.log "^Metadata: exclude (protection)$"
+check_log compare-sub.log "^Compare .*: 1 added, 0 removed, 0 changed, 0 with other metadata, "
+check_log compare-none.log "there is no .nothere., then or now$"
+check_log compare-against.log "^Not compared, .*: 3$"
 check_log protect.log "^Snapshot 0000ffff00000002 is now protected$"
 check_log list-protected.log "^0000ffff00000002 .*  protected$"
-python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 3 || fail=1
+python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 4 || fail=1
 
 # --- content fidelity: RESTORE defaults to the latest snapshot
 # (snapshot3, taken after modify.c ran), so root.txt must reflect the

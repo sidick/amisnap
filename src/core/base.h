@@ -26,7 +26,7 @@ typedef struct {
     uint8_t *last;               /* its path, to check the next one's order */
     size_t last_len, last_cap;
     int have, at_end, complete;
-    int yielded; /* the current entry was returned by next_below() */
+    int yielded; /* the current entry was returned */
     int error; /* AMISNAP_OK, or why the base can no longer be used */
 } amisnap_base;
 
@@ -34,7 +34,9 @@ typedef struct {
 #define AMISNAP_BASE_OTHER_SOURCE 1
 #define AMISNAP_BASE_UNSORTED     2 /* doesn't declare ORDER */
 
-/* Opens snapshot `snapid` as the base for `source`, reading only its start.
+/* Opens snapshot `snapid` as the base for `source` (NULL: of any), reading
+ * only its start. Until the first entry is asked for, b->rec.u.volume is its
+ * volume.
  * There is something to close only after AMISNAP_OK. `b` must stay where
  * it is until then. */
 int amisnap_base_open(amisnap_base *b, amisnap_backend *be, const amisnap_repo_subkeys *subkeys,
@@ -49,6 +51,10 @@ const amisnap_entry_meta *amisnap_base_find(amisnap_base *b, const uint8_t *path
 /* The next entry below directory `dir` ("" = all but the root), or NULL
  * after the last one. Same rules. */
 const amisnap_entry_meta *amisnap_base_next_below(amisnap_base *b, const uint8_t *dir, size_t len);
+
+/* The next entry before `path` (NULL: at all) that no call has returned yet,
+ * or NULL if there is none. Same rules. */
+const amisnap_entry_meta *amisnap_base_next_before(amisnap_base *b, const uint8_t *path, size_t len);
 
 /* Reads the rest and returns AMISNAP_OK if the base was sound. Everything
  * returned before came from a manifest not yet checked (its hash and MAC

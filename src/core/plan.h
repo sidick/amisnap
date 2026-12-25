@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "compare.h"
 #include "meta.h"
 
 /* What has an entry's path now. */
@@ -28,11 +29,6 @@ typedef enum {
     AMISNAP_PLAN_LINK,
     AMISNAP_PLAN_BLOCKED /* a file where a directory must go, or the reverse */
 } amisnap_plan_action;
-
-#define AMISNAP_PLAN_DIFF_SIZE    1
-#define AMISNAP_PLAN_DIFF_DATE    2
-#define AMISNAP_PLAN_DIFF_PROT    4 /* the archive bit doesn't count */
-#define AMISNAP_PLAN_DIFF_COMMENT 8
 
 typedef struct {
     amisnap_plan_action action;

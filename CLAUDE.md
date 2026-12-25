@@ -21,8 +21,8 @@ and not yet released. The engine (snapshot/manifest, metadata
 capture and restore, xxHash32/BLAKE2s/SHA-256), prune, verify,
 encryption (ChaCha20/PBKDF2/HMAC), and all three backend tiers
 (directory/mounted volume, WebDAV, S3 with SigV4) are implemented and
-tested; `src/cli/main.c` is a real front-end with twelve actions
-(`SNAPSHOT` `RESTORE` `LIST` `VERIFY` `PRUNE` `PROTECT` `UNPROTECT` `APPLYUAEM` `INIT`
+tested; `src/cli/main.c` is a real front-end with thirteen actions
+(`SNAPSHOT` `RESTORE` `COMPARE` `LIST` `VERIFY` `PRUNE` `PROTECT` `UNPROTECT` `APPLYUAEM` `INIT`
 `REKEY` `BENCHMARK` `HELP`), and `userdocs/` + `make guide` ship both
 MkDocs and AmigaGuide documentation. **What remains for 1.0 is not
 code:** the tag-driven Aminet release, and the gate of at least one
