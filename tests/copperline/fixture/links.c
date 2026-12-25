@@ -3,16 +3,23 @@
  * `links MAKE`          makes Source:Links/ with every kind of link
  * `links SPOIL <root>`  puts plain files where two of the restored links are
  * `links SPOIL <root> WIPE`  deletes it all again: xdftool can't read soft links
+ * `links SPOIL <root> BLOCK`  makes <root> with a file and a drawer that are
+ *                            each other's kind in the snapshot
+ * `links SPOIL <n> FILL`     fills Restored: until <n> blocks are free, or
+ *                            does nothing if that isn't an OFS or FFS disk
  * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
  *
  * Never shipped -- same convention as this repo's own stage.c.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <dos/dos.h>
 #include <dos/dosextens.h>
+#include <exec/memory.h>
 #include <proto/dos.h>
+#include <proto/exec.h>
 
 static void put(const char *path, const char *text)
 {
@@ -93,6 +100,64 @@ static void wipe(const char *root)
     }
 }
 
+static void block(const char *root)
+{
+    char a[200];
+
+    drawer(root);
+    sprintf(a, "%s/D", root); put(a, "in the way");
+    sprintf(a, "%s/x", root); drawer(a);
+}
+
+static LONG free_blocks(void)
+{
+    struct InfoData *id = AllocVec(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);
+    BPTR l = Lock((STRPTR)"Restored:", ACCESS_READ);
+    LONG n = -1;
+
+    if (id && l && Info(l, id) && id->id_BytesPerBlock <= 512) n = id->id_NumBlocks - id->id_NumBlocksUsed;
+    if (l) UnLock(l);
+    FreeVec(id);
+    return n;
+}
+
+/* Two files, the second for what the first left over, then empty ones: a
+ * block each. */
+static void fill(LONG want)
+{
+    static char buf[8192];
+    char name[40];
+    LONG n, i;
+    BPTR f;
+
+    for (i = 0; i < 2; i++) {
+        n = free_blocks();
+        if (n < 0) return;
+        sprintf(name, "Restored:fill%s", i ? "-2" : "");
+        f = Open((STRPTR)name, MODE_NEWFILE);
+        for (n = (n - want - 12) * 480; f && n > 0; n -= sizeof(buf))
+            Write(f, buf, n < (LONG)sizeof(buf) ? n : (LONG)sizeof(buf));
+        if (f) Close(f);
+    }
+    for (i = 0; free_blocks() > want && i < 100; i++) {
+        sprintf(name, "Restored:fill%ld", (long)i);
+        put(name, "");
+    }
+}
+
+static void unfill(void)
+{
+    char name[40];
+    LONG i;
+
+    DeleteFile((STRPTR)"Restored:fill");
+    DeleteFile((STRPTR)"Restored:fill-2");
+    for (i = 0; i < 100; i++) {
+        sprintf(name, "Restored:fill%ld", (long)i);
+        DeleteFile((STRPTR)name);
+    }
+}
+
 static void show(FILE *log, const char *root, const char *sub)
 {
     static struct FileInfoBlock *fib;
@@ -132,6 +197,8 @@ int main(int argc, char **argv)
     if (argc == 2) make();
     else if (argc == 3) spoil(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "WIPE") == 0) wipe(argv[2]);
+    else if (argc == 4 && strcmp(argv[3], "BLOCK") == 0) block(argv[2]);
+    else if (argc == 4 && strcmp(argv[3], "FILL") == 0) { unfill(); if (atol(argv[2]) > 0) fill(atol(argv[2])); }
     else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
         show(log, argv[2], "");
         show(log, argv[2], "/D");

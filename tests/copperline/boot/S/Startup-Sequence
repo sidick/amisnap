@@ -9,6 +9,7 @@ trouble AmiSnap ACTION=SNAPSHOT SOURCE=Source: REPO=Repo: LOG=Results:snapshot-t
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list.log
 AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored: LOG=Results:restore.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored: DRYRUN LOG=Results:plan-same.log
 readback
 AmiSnap ACTION=PRUNE REPO=Repo: KEEP_LAST=1 LOG=Results:prune.log
 AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify2.log
@@ -26,5 +27,21 @@ links SHOW Restored:Links Results:links-show2.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Results:Links LOG=Results:links-restore3.log
 links SHOW Results:Links Results:links-show3.log
 links SPOIL Restored:Links WIPE
+FailAt 21
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Dry/Er DRYRUN LOG=Results:plan-new.log
+links SHOW Restored:Dry Results:plan-new-show.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored: SUBTREE=nothere LOG=Results:plan-subtree.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=RAM:Dry DRYRUN LOG=Results:plan-ram.log
+links SPOIL Restored:Block BLOCK
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Block LOG=Results:plan-block.log
+links SHOW Restored:Block Results:plan-block-show.log
+links SPOIL 17 FILL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Full LOG=Results:plan-full.log
+links SHOW Restored:Full Results:plan-full-show.log
+links SPOIL 18 FILL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Full LOG=Results:plan-fits.log
+links SHOW Restored:Full Results:plan-fits-show.log
+links SPOIL Restored:Full WIPE
+links SPOIL 0 FILL
 AmiSnap ACTION=PROTECT REPO=Repo: LOG=Results:protect.log
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list-protected.log

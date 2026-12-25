@@ -22,10 +22,12 @@ typedef struct {
     const amisnap_restore_options *opts;
     amisnap_restore_result *result;
     open_dir *dirs; /* innermost first */
-    enum { PASS_CHECK, PASS_WRITE, PASS_LINKS } pass;
+    enum { PASS_CHECK, PASS_WRITE, PASS_LINKS, PASS_PLAN } pass;
     size_t links;       /* to be made, as counted by PASS_CHECK */
     uint8_t *link_path; /* the last link PASS_CHECK saw */
     size_t link_path_len;
+    int (*visit)(void *user, const amisnap_entry_meta *entry); /* PASS_PLAN */
+    void *visit_user;
 } restore_ctx;
 
 static int is_link(const amisnap_entry_meta *entry)
@@ -212,20 +214,28 @@ static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
     }
 }
 
+static int check_paths(const amisnap_entry_meta *entry)
+{
+    if (!entry_path_is_safe(entry->path, entry->path_len)) return AMISNAP_ERR_UNSAFE_PATH;
+    if (entry->type == AMISNAP_ETYPE_HARDLINK && !entry_path_is_safe(entry->link, entry->link_len))
+        return AMISNAP_ERR_UNSAFE_PATH;
+    return entry->path_len + 1 > RESTORE_PATH_BUF_LEN ? AMISNAP_ERR_TOO_LONG : AMISNAP_OK;
+}
+
+static int plan_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
+{
+    int status = check_paths(entry);
+
+    return status == AMISNAP_OK ? rc->visit(rc->visit_user, entry) : status;
+}
+
 /* First pass: everything the second will need, without writing anything. */
 static int check_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
-    char key[RESTORE_PATH_BUF_LEN];
     size_t i;
-    int status;
+    int status = check_paths(entry);
 
-    if (!entry_path_is_safe(entry->path, entry->path_len)) return AMISNAP_ERR_UNSAFE_PATH;
-    if (is_link(entry)) {
-        if (entry->type == AMISNAP_ETYPE_HARDLINK && !entry_path_is_safe(entry->link, entry->link_len))
-            return AMISNAP_ERR_UNSAFE_PATH;
-        if (rc->opts && rc->opts->make_link) rc->links++;
-    }
-    status = path_to_key(entry->path, entry->path_len, key);
+    if (status == AMISNAP_OK && is_link(entry) && rc->opts && rc->opts->make_link) rc->links++;
 
     for (i = 0; status == AMISNAP_OK && i < entry->content_count; i++) {
         amisnap_buf obj;
@@ -304,7 +314,7 @@ static int restore_pass(restore_ctx *rc, const char *snapid, amisnap_manifest_pi
             status = AMISNAP_ERR_ABORTED;
             break;
         }
-        if (rc->pass == PASS_CHECK && (status = check_not_in_link(rc, entry)) != AMISNAP_OK) break;
+        if ((rc->pass == PASS_CHECK || rc->pass == PASS_PLAN) && (status = check_not_in_link(rc, entry)) != AMISNAP_OK) break;
         if (opts && !path_in_subtree(entry->path, entry->path_len,
                                       opts->subtree_prefix, opts->subtree_prefix_len)) {
             if (rc->pass == PASS_WRITE) rc->result->entries_skipped++;
@@ -312,10 +322,30 @@ static int restore_pass(restore_ctx *rc, const char *snapid, amisnap_manifest_pi
         }
         status = rc->pass == PASS_CHECK ? check_entry(rc, entry)
                : rc->pass == PASS_WRITE ? restore_entry(rc, entry)
+               : rc->pass == PASS_PLAN  ? plan_entry(rc, entry)
                                         : link_entry(rc, entry);
         if (status != AMISNAP_OK) break;
     }
     amisnap_repo_manifest_end(&m);
+    return status;
+}
+
+int amisnap_restore_plan(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys, const char *snapid,
+                          const amisnap_restore_options *opts,
+                          int (*visit)(void *user, const amisnap_entry_meta *entry), void *user)
+{
+    restore_ctx rc;
+    int status;
+
+    memset(&rc, 0, sizeof(rc));
+    rc.repo = repo;
+    rc.subkeys = subkeys;
+    rc.opts = opts;
+    rc.pass = PASS_PLAN;
+    rc.visit = visit;
+    rc.visit_user = user;
+    status = restore_pass(&rc, snapid, NULL);
+    free(rc.link_path);
     return status;
 }
 

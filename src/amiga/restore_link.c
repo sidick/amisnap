@@ -3,11 +3,10 @@
 #include <string.h>
 
 #include <dos/dos.h>
-#include <dos/dosextens.h>
 #include <proto/dos.h>
-#include <proto/exec.h>
 
 #include "amipath.h"
+#include "dest.h"
 #include "restore_link.h"
 #include "restore_meta.h"
 #include "tlv.h"
@@ -110,20 +109,6 @@ done:
     return ok;
 }
 
-/* Lock() follows a soft link, and one to a volume that isn't there would
- * have the user asked for it. */
-static BPTR quiet_lock(const char *path)
-{
-    struct Process *me = (struct Process *)FindTask(NULL);
-    APTR window = me->pr_WindowPtr;
-    BPTR lock;
-
-    me->pr_WindowPtr = (APTR)-1;
-    lock = Lock((STRPTR)path, ACCESS_READ);
-    me->pr_WindowPtr = window;
-    return lock;
-}
-
 static int hard_link(const char *dest_root, const char *path, const char *target, char *scratch, LONG *err)
 {
     BPTR lock = Lock((STRPTR)target, ACCESS_READ), old;
@@ -134,7 +119,7 @@ static int hard_link(const char *dest_root, const char *path, const char *target
         return rc;
     }
     /* Restored here before. Replacing it could mean deleting the target. */
-    old = quiet_lock(path);
+    old = amisnap_quiet_lock(path);
     if (old) {
         if (SameLock(old, lock) == LOCK_SAME) rc = AMISNAP_LINK_MADE;
         UnLock(old);

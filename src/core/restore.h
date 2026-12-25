@@ -88,13 +88,14 @@ typedef struct {
     size_t links_skipped;     /* no make_link, or it failed */
 } amisnap_restore_result;
 
-/* Reads the manifest twice, or three times if there are links, holding only the directories it is inside.
+/* Reads the manifest twice, or three times if there are links, holding only
+ * the directories it is inside.
  *
  * The first pass writes nothing. It checks the manifest to its end, that
  * no path could lead outside `dest` (AMISNAP_ERR_UNSAFE_PATH: an empty or
- * ".." component, a ':', or something inside a link), and re-hashes every object about to be
- * restored, so that a damaged snapshot leaves `dest` as it was. Damage
- * outside the chosen subtree doesn't matter and isn't looked for. The cost
+ * ".." component, a ':', or something inside a link), and re-hashes every
+ * object about to be restored, so that a damaged snapshot leaves `dest` as
+ * it was. Damage outside the chosen subtree doesn't matter and isn't looked for. The cost
  * is reading every object twice.
  *
  * The second pass restores. Each piece of the manifest must be what the
@@ -112,5 +113,17 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
                               const amisnap_repo_subkeys *subkeys, uint8_t objcomp,
                               const char *snapid, const amisnap_restore_options *opts,
                               amisnap_restore_result *result);
+
+/* Hands `visit` each entry that amisnap_restore_snapshot() would restore with
+ * the same `opts`, in order, having made the same checks on paths and links,
+ * and on the manifest to its end. Contents aren't read, and there is no
+ * destination: `visit` looks at it if it wants to (see plan.h). Only
+ * AMISNAP_OK in the end makes what `visit` was told good.
+ *
+ * Returns AMISNAP_OK, the first error, or what `visit` returned if that
+ * wasn't 0. */
+int amisnap_restore_plan(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys, const char *snapid,
+                          const amisnap_restore_options *opts,
+                          int (*visit)(void *user, const amisnap_entry_meta *entry), void *user);
 
 #endif /* AMISNAP_RESTORE_H */

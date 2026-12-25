@@ -52,6 +52,8 @@
 #include "repo_header.h"
 #include "s3.h"
 #include "restore.h"
+#include "dest.h"
+#include "plan.h"
 #include "restore_link.h"
 #include "restore_meta.h"
 #include "scan.h"
@@ -1849,9 +1851,189 @@ static int restore_make_link(void *user, const amisnap_entry_meta *entry)
     return rc != AMISNAP_LINK_FAILED;
 }
 
-static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
-                         const char *subtree)
+typedef struct {
+    amisnap_plan plan;
+    const char *dest;
+    int url, list;
+    struct FileInfoBlock *fib;
+    int have_absent; /* nothing at or below `absent` is there: don't look */
+    size_t absent_len;
+    char absent[AMISNAP_SCAN_PATH_BUF_LEN];
+    char path[AMISNAP_SCAN_PATH_BUF_LEN + 256];
+} plan_ctx;
+
+static void plan_look(plan_ctx *ctx, const uint8_t *path, size_t len, amisnap_plan_old *old)
 {
+    memset(old, 0, sizeof(*old));
+    if (ctx->url) return;
+    if (ctx->have_absent && len >= ctx->absent_len && memcmp(path, ctx->absent, ctx->absent_len) == 0 &&
+        (ctx->absent_len == 0 || len == ctx->absent_len || path[ctx->absent_len] == '/'))
+        return;
+    if (amisnap_join_amiga_path(ctx->dest, path, len, ctx->path, sizeof(ctx->path)) == AMISNAP_OK)
+        amisnap_dest_look(ctx->path, ctx->fib, old);
+    if (!old->present && len < sizeof(ctx->absent)) {
+        ctx->have_absent = 1;
+        ctx->absent_len = len;
+        memcpy(ctx->absent, path, len);
+    }
+}
+
+static int plan_on_entry(void *user, const amisnap_entry_meta *entry)
+{
+    plan_ctx *ctx = (plan_ctx *)user;
+    int is_dir = entry->type == AMISNAP_ETYPE_DIR, len = (int)entry->path_len;
+    const char *path = (const char *)entry->path;
+    amisnap_plan_old old;
+    amisnap_plan_step step;
+
+    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    plan_look(ctx, entry->path, entry->path_len, &old);
+    step = amisnap_plan_add(&ctx->plan, entry, &old);
+
+    if (step.action == AMISNAP_PLAN_BLOCKED) {
+        /* What is below it can't be there either. */
+        amilog("Blocked: %.*s -- %s has that name\n", len, path, is_dir ? "a file" : "a drawer");
+        return 0;
+    }
+    if (step.name_cut)
+        amilog("Name too long: %.*s -- may be cut to %lu characters\n", len, path,
+               (unsigned long)ctx->plan.name_max);
+    if (!ctx->list || len == 0) return 0;
+
+    if (step.action == AMISNAP_PLAN_LINK) {
+        amilog("Link:   %.*s -> %.*s\n", len, path, (int)entry->link_len, (const char *)entry->link);
+    } else if (step.action == AMISNAP_PLAN_NEW) {
+        if (is_dir) amilog("New:    %.*s/\n", len, path);
+        else amilog("%s %.*s (%lu bytes)\n", ctx->url ? "Write: " : "New:   ", len, path,
+                    (unsigned long)entry->size);
+    } else if (step.action == AMISNAP_PLAN_CHANGE) {
+        amilog("Change: %.*s%s (", len, path, is_dir ? "/" : "");
+        if (step.diff & AMISNAP_PLAN_DIFF_SIZE)
+            amilog("%lu to %lu bytes%s", (unsigned long)old.size, (unsigned long)entry->size,
+                   step.diff & ~AMISNAP_PLAN_DIFF_SIZE ? ", " : "");
+        amilog("%s%s%s%s%s)\n", step.diff & AMISNAP_PLAN_DIFF_DATE ? "date" : "",
+               (step.diff & AMISNAP_PLAN_DIFF_DATE) &&
+               (step.diff & (AMISNAP_PLAN_DIFF_PROT | AMISNAP_PLAN_DIFF_COMMENT)) ? ", " : "",
+               step.diff & AMISNAP_PLAN_DIFF_PROT ? "protection" : "",
+               (step.diff & AMISNAP_PLAN_DIFF_PROT) && (step.diff & AMISNAP_PLAN_DIFF_COMMENT) ? ", " : "",
+               step.diff & AMISNAP_PLAN_DIFF_COMMENT ? "comment" : "");
+    }
+    return 0;
+}
+
+static unsigned long to_kb(uint64_t bytes)
+{
+    return (unsigned long)((bytes + 1023) / 1024);
+}
+
+/* Looks at DEST before anything is written to it. Returns RETURN_OK or
+ * RETURN_WARN if RESTORE can go ahead. `list` is DRYRUN's: name each change.
+ * `force`: only what is certain to fail halfway still stops it. */
+static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const char *snapid,
+                          const char *dest, const amisnap_restore_options *opts, int list, int force)
+{
+    plan_ctx *ctx = (plan_ctx *)calloc(1, sizeof(*ctx));
+    amisnap_dest_space space;
+    const char *problem = NULL;
+    LONG result = RETURN_OK;
+    uint64_t need;
+    size_t i;
+    int rc;
+
+    memset(&space, 0, sizeof(space));
+    if (ctx) ctx->fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    if (!ctx || !ctx->fib) {
+        free(ctx);
+        amilog_err("AmiSnap: not enough memory\n");
+        return RETURN_FAIL;
+    }
+    ctx->dest = dest;
+    ctx->url = is_url(dest);
+    ctx->list = list;
+    if (!ctx->url) amisnap_dest_get_space(dest, &space);
+    amisnap_plan_init(&ctx->plan, space.block_size, space.name_max);
+
+    /* SUBTREE: the directories above it are made, too. */
+    for (i = 0; !ctx->url && opts->subtree_prefix_len > 0 && i < opts->subtree_prefix_len; i++) {
+        amisnap_plan_old old;
+
+        if (i > 0 && opts->subtree_prefix[i] != '/') continue;
+        plan_look(ctx, opts->subtree_prefix, i, &old);
+        if (!old.present) amisnap_plan_add_dir(&ctx->plan);
+    }
+
+    rc = amisnap_restore_plan(repo_be, rk->have ? &rk->sk : NULL, snapid, opts, plan_on_entry, ctx);
+    if (rc != AMISNAP_OK) {
+        if (rc == AMISNAP_ERR_CRITICAL_TAG)
+            amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
+                       "is needed\n", snapid);
+        amilog_err("AmiSnap: cannot plan the restore of %s (error %d) -- nothing was written\n", snapid, rc);
+        result = RETURN_FAIL;
+        goto done;
+    }
+    if (ctx->plan.dirs + ctx->plan.files + ctx->plan.links == 0) {
+        amilog_err("AmiSnap: SUBTREE=\"%.*s\" is not in snapshot %s -- upper and lower case count\n",
+                   (int)opts->subtree_prefix_len,
+                   opts->subtree_prefix ? (const char *)opts->subtree_prefix : "", snapid);
+        result = RETURN_ERROR;
+        goto done;
+    }
+
+    need = amisnap_plan_need(&ctx->plan);
+    if (ctx->url)
+        amilog("Plan: %lu files to write (%lu KB). What is there now was not looked at\n",
+               (unsigned long)ctx->plan.files, to_kb(ctx->plan.bytes));
+    else
+        amilog("Plan: %lu new files, %lu changed, %lu that look the same; %lu new drawers, %lu links\n",
+               (unsigned long)ctx->plan.new_files, (unsigned long)ctx->plan.changed_files,
+               (unsigned long)ctx->plan.same_files, (unsigned long)ctx->plan.new_dirs,
+               (unsigned long)ctx->plan.links);
+    if (ctx->plan.names_cut > 0) result = RETURN_WARN;
+
+    if (ctx->plan.blocked > 0) {
+        amilog_err("AmiSnap: names taken by something else: %lu (see above)\n",
+                   (unsigned long)ctx->plan.blocked);
+        result = RETURN_FAIL; /* FORCE or not: it would stop there */
+    }
+    if (!ctx->url) {
+        if (space.state == AMISNAP_SPACE_KNOWN && space.free >= need) {
+            amilog("Space: at least %lu KB needed, %lu KB free\n", to_kb(need), (unsigned long)(space.free / 1024));
+        } else if (space.state == AMISNAP_SPACE_KNOWN) {
+            amilog_err("AmiSnap: at least %lu KB needed on \"%s\", %lu KB free: %lu KB too little\n",
+                       to_kb(need), dest, (unsigned long)(space.free / 1024), to_kb(need - space.free));
+            problem = "space";
+        } else if (space.state == AMISNAP_SPACE_UNKNOWN) {
+            amilog("Space: at least %lu KB needed; \"%s\" doesn't say how much is free\n", to_kb(need), dest);
+        } else {
+            amilog_err("AmiSnap: \"%s\" %s\n", dest,
+                       space.state == AMISNAP_SPACE_READONLY ? "is write-protected"
+                                                             : "is still being validated: try again later");
+            problem = "state";
+        }
+    }
+    if (problem && force) {
+        amilog("Going on all the same (FORCE)\n");
+        if (result == RETURN_OK) result = RETURN_WARN;
+    } else if (problem) {
+        result = RETURN_FAIL;
+    }
+    if (result == RETURN_FAIL)
+        amilog_err("AmiSnap: nothing was written%s\n",
+                   problem && ctx->plan.blocked == 0 ? ". FORCE tries it all the same" : "");
+    else if (list)
+        amilog("Nothing was written (DRYRUN). The contents in the repository were not checked: "
+               "ACTION=VERIFY FULL does that\n");
+
+done:
+    FreeDosObject(DOS_FIB, ctx->fib);
+    free(ctx);
+    return result;
+}
+
+static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
+                         const char *subtree, int dryrun, int force)
+{
+    LONG planned;
     amisnap_backend repo_be, dest_be;
     char snapid[17];
     amisnap_restore_options opts;
@@ -1870,18 +2052,10 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         amilog_err("AmiSnap: cannot open repository \"%s\" (error %d)\n", redact_url_for_log(repo), rc);
         return RETURN_FAIL;
     }
-    rc = open_backend(dest, &dest_be);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: cannot open destination \"%s\" (error %d)\n", redact_url_for_log(dest), rc);
-        amisnap_backend_close(&repo_be);
-        return RETURN_FAIL;
-    }
-
     rc = open_repo_key(&repo_be, &rk);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: cannot unlock repository \"%s\" (error %d)\n", redact_url_for_log(repo), rc);
         amisnap_backend_close(&repo_be);
-        amisnap_backend_close(&dest_be);
         return RETURN_FAIL;
     }
 
@@ -1889,7 +2063,6 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: no snapshot to restore (error %d)\n", rc);
         amisnap_backend_close(&repo_be);
-        amisnap_backend_close(&dest_be);
         return RETURN_FAIL;
     }
 
@@ -1911,6 +2084,20 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     }
     opts.user = &meta_ctx;
     opts.should_abort = check_ctrl_c;
+
+    planned = restore_plan(&repo_be, &rk, snapid, dest, &opts, dryrun, force);
+    if (planned >= RETURN_ERROR || dryrun) {
+        amisnap_backend_close(&repo_be);
+        return planned;
+    }
+
+    /* Not before: it makes DEST. */
+    rc = open_backend(dest, &dest_be);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: cannot open destination \"%s\" (error %d)\n", redact_url_for_log(dest), rc);
+        amisnap_backend_close(&repo_be);
+        return RETURN_FAIL;
+    }
 
     rc = amisnap_restore_snapshot(&repo_be, &dest_be, rk.have ? &rk.sk : NULL,
                                    rk.objcomp, snapid, &opts, &result);
@@ -1945,7 +2132,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
            (unsigned long)meta_ctx.totals.owner_ok,
            (unsigned long)(meta_ctx.totals.owner_ok + meta_ctx.totals.owner_failed));
 
-    if (is_url(dest) || result.links_skipped > 0 || meta_ctx.links_copied > 0 || meta_ctx.totals.prot_failed > 0 ||
+    if (planned == RETURN_WARN || is_url(dest) || result.links_skipped > 0 || meta_ctx.links_copied > 0 || meta_ctx.totals.prot_failed > 0 ||
         meta_ctx.totals.comment_failed > 0 || meta_ctx.totals.date_failed > 0 ||
         meta_ctx.totals.owner_failed > 0)
         return RETURN_WARN;
@@ -2661,10 +2848,10 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
 
 /* --- dispatch --------------------------------------------------------- */
 
-#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S"
+#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S"
 enum { ARG_ACTION, ARG_SOURCE, ARG_REPO, ARG_DEST, ARG_SNAPID, ARG_SUBTREE, ARG_COMMENT, ARG_FULL, ARG_LOG,
        ARG_KEEP_LAST, ARG_PARANOID, ARG_PASSPHRASE, ARG_COMPRESS, ARG_TLS13, ARG_TLSINSECURE, ARG_CIPHERS, ARG_EXCLUDE,
-       ARG_SIZE, ARG_NOARCHIVEBIT,
+       ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE,
        ARG_COUNT };
 
 /* Second "?" at the ReadArgs() prompt prints this (RDA_ExtHelp,
@@ -2679,7 +2866,9 @@ static const char exthelp[] =
     "             backing up each file (every later run does a full\n"
     "             re-read+hash instead of the usual fast path)\n"
     "  RESTORE    restore a snapshot -- REPO, DEST required; SNAPID\n"
-    "             (default latest), SUBTREE optional\n"
+    "             (default latest), SUBTREE optional; DRYRUN only\n"
+    "             lists what would change; FORCE goes ahead though\n"
+    "             DEST seems to be too full\n"
     "  LIST       list snapshots in a repository -- REPO required\n"
     "  VERIFY     check snapshot integrity -- REPO required; SNAPID\n"
     "             (default latest), FULL optional\n"
@@ -2801,7 +2990,8 @@ static int real_main(void *arg)
                            args[ARG_NOARCHIVEBIT] != 0);
     } else if (str_ieq(action, "RESTORE")) {
         rc = cmd_restore((const char *)args[ARG_REPO], (const char *)args[ARG_DEST],
-                          (const char *)args[ARG_SNAPID], (const char *)args[ARG_SUBTREE]);
+                          (const char *)args[ARG_SNAPID], (const char *)args[ARG_SUBTREE],
+                          args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0);
     } else if (str_ieq(action, "LIST")) {
         rc = cmd_list((const char *)args[ARG_REPO]);
     } else if (str_ieq(action, "VERIFY")) {

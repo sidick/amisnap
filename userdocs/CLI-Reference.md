@@ -9,7 +9,8 @@ quotes). The full template, verbatim from the binary itself:
 ```
 ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
-TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S
+TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
+FORCE/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `LIST`, `VERIFY`, `PRUNE`,
@@ -116,7 +117,7 @@ hard links, so there each is saved as a file.
 
 ```
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> [SNAPID=<id>]
-                       [SUBTREE=<path>]
+                       [SUBTREE=<path>] [DRYRUN] [FORCE]
 ```
 
 Restores content and metadata from a snapshot into `DEST=`. Without
@@ -128,7 +129,37 @@ are always preserved under `DEST=`, even for a subtree restore --
 restoring `SUBTREE=Work/Projects` into `DEST=RAM:Recovered` produces
 `RAM:Recovered/Work/Projects/...`, not a flattened copy.
 
-Everything to be restored is read and checked first, so a damaged or
+**Before anything is written**, `RESTORE` compares the snapshot with what
+is in `DEST=` and prints a plan:
+
+```
+Plan: 12 new files, 3 changed, 303 that look the same; 2 new drawers, 0 links
+Space: at least 2810 KB needed, 48112 KB free
+```
+
+It stops there, having written nothing, if
+
+- there isn't enough space. A file is written under another name before
+  the old one is deleted, and the plan allows for that. On OFS and FFS
+  disks the figure is exact; elsewhere it is the least it can be, so a
+  restore can still run out of space. A hard link that has to become a
+  copy isn't included.
+- a file has the name of a drawer in the snapshot, or the other way round.
+- the disk is write-protected or still being validated.
+
+`FORCE` goes ahead in spite of the first and last of these, for a volume
+that reports wrong figures. If a volume doesn't report any, `RESTORE` says
+so and goes ahead. Names that may be too long for the disk are listed, and
+the return code is 5.
+
+`DRYRUN` prints the plan with a line for every change, and stops. `DEST=`
+isn't even made. "Look the same" means the same size, date, protection and
+comment; `RESTORE` writes those files again too. `DRYRUN` doesn't read the
+contents in the repository: `VERIFY FULL` checks those.
+
+If `DEST=` is a URL, the plan only says how much will be written.
+
+Then everything to be restored is read and checked, so a damaged or
 missing object stops the restore before anything is written. With
 `SUBTREE=`, damage elsewhere in the snapshot doesn't matter. Each file is
 checked again as it is written. Metadata (protection, comment, datestamp,

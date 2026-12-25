@@ -149,6 +149,17 @@ check_log shorten.log "^shorten: 2 renamed, 0 failed$"
 check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
+# RESTORE looks before it writes: DRYRUN, and what it refuses.
+check_log plan-new.log "^New:    D/orig (15 bytes)$"
+check_log plan-new.log "^Nothing was written (DRYRUN)"
+check_log plan-new-show.log "^Restored:Dry: missing$"
+check_log plan-same.log "^Plan: 0 new files, 0 changed, 3 that look the same; 0 new drawers"
+check_log plan-subtree.log 'SUBTREE="nothere" is not in snapshot'
+check_log plan-ram.log "^Space: at least 1 KB needed, [1-9][0-9]* KB free$"
+check_log plan-block.log "^Blocked: D -- a file has that name$"
+check_log plan-block.log "^AmiSnap: nothing was written$"
+check_log plan-block-show.log "^/D type=-3 size=10 "
+check_log plan-block-show.log "^Restored:Block/E: missing$"
 check_log protect.log "^Snapshot 0000ffff00000002 is now protected$"
 check_log list-protected.log "^0000ffff00000002 .*  protected$"
 python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 3 || fail=1

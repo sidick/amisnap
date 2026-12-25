@@ -19,6 +19,10 @@ will follow the project's usual `VERSION.REVISION` scheme
   counted gaps for owner (needs AmigaOS V39+).
 - **Links**: soft and hard links are saved and restored as links. See
   [RESTORE](CLI-Reference.md#restore) for filesystems without them.
+- **Restore plan**: `RESTORE` checks the free space and what is in the way
+  before it writes anything, and `DRYRUN` lists every change it would make.
+  See [RESTORE](CLI-Reference.md#restore).
+- `RESTORE` with a `SUBTREE=` that isn't in the snapshot is now an error.
 - Fixed: `RESTORE` over existing files stopped at the first one protected
   from deletion.
 - **Destinations**: mounted volume (Tier 1), WebDAV (`http://`/
