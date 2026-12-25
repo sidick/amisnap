@@ -196,6 +196,7 @@ Common header (`ftype`=2), then records in this order:
    the REC_ENTRY records belonging to it
 3. REC_ENTRY records, **depth-first, directories before their
    contents** (so a restore can create structure in read order)
+   After a volume's last entry, at most one **REC_VOLEND**
 4. exactly one **REC_END**, last
 
 ### REC_SNAP (tag 0x8002, critical)
@@ -231,6 +232,12 @@ volume (proposal, "Repository format"):
 | 0x0032 | VOL_DOSTYPE   | u32: e.g. 0x444F5303 "DOS\3", 0x444F5307 "DOS\7", "PFS\3", "SFS\0" |
 | 0x0033 | VOL_CREATED   | DateStamp: volume creation date |
 | 0x0034 | VOL_CAPS      | probed capabilities, not inferred from DosType: `maxnamelen:u16` `flags:u16` (bit 0: owner support observed, bit 1: FileNote support observed; rest reserved 0) |
+
+### REC_VOLEND (tag 0x0006) — optional, after a volume's last entry
+
+May carry VOL_CAPS (0x0034), as in REC_VOLUME, and wins over it. A writer
+only knows these once it has walked the volume, so this saves walking it
+twice. Not an entry: END_COUNT leaves it out.
 
 ### REC_ENTRY (tag 0x8004, critical) — one per path
 

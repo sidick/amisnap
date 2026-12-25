@@ -114,6 +114,9 @@ def main():
     snapid = amisnap_reader.resolve_snapid(repo, None)
     mf = amisnap_reader.load_manifest(repo, snapid, keys)
     paths = [e["path"].decode() for e in mf.all_entries()]
+    if mf.volumes[0][0].get("maxnamelen") != len("deeper.txt"):
+        failed.append("caps")
+        print("FAIL: volume record %r" % mf.volumes[0][0])
     if mf.snap.get("order") != amisnap_reader.ORDER_TREE or paths != ORDER:
         failed.append("order")
         print("FAIL: order %r, entries %r" % (mf.snap.get("order"), paths))

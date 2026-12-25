@@ -45,7 +45,6 @@
 #define AMISNAP_SCAN_PATH_BUF_LEN 2048
 
 typedef struct {
-    uint32_t dostype;      /* Info()'s id_DiskType, e.g. "DOS\7" */
     uint16_t maxnamelen;   /* the longest name actually seen during this
                              * scan -- a LOWER BOUND on the filesystem's
                              * real capacity, not its theoretical ceiling
@@ -87,6 +86,11 @@ typedef struct {
      * Counted in dirs_failed either way. */
     int (*on_dir_failed)(void *user, const char *path, size_t path_len, long ioerr);
 } amisnap_scan_visitor;
+
+/* Info()'s id_DiskType for the volume holding `root_path`, e.g. "DOS\7"
+ * (0 if Info() fails). Returns AMISNAP_ERR_IO if `root_path` can't be
+ * locked, or AMISNAP_ERR_NOMEM. */
+int amisnap_scan_dostype(const char *root_path, uint32_t *dostype);
 
 /* Scans the tree rooted at `root_path` (a real AmigaDOS path, e.g.
  * "Work:" or "Work:Projects"), calling visitor->on_entry once for the

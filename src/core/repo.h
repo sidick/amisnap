@@ -120,6 +120,7 @@ void amisnap_repo_writer_set_compression(amisnap_repo_writer *rw, uint8_t comp_a
 int amisnap_repo_writer_snap(amisnap_repo_writer *rw, const amisnap_snap_meta *snap);
 
 int amisnap_repo_writer_volume(amisnap_repo_writer *rw, const amisnap_volume_meta *vol);
+int amisnap_repo_writer_volume_end(amisnap_repo_writer *rw, uint16_t maxnamelen, uint16_t caps_flags);
 
 /* Writes `data`/`len` as a content object (its BLAKE2s-256 becomes the
  * object key under objects/<hh>/<hex64>), skipping the backend write

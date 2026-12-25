@@ -80,6 +80,11 @@ int amisnap_repo_writer_volume(amisnap_repo_writer *rw, const amisnap_volume_met
     return amisnap_manifest_writer_volume(&rw->mw, vol);
 }
 
+int amisnap_repo_writer_volume_end(amisnap_repo_writer *rw, uint16_t maxnamelen, uint16_t caps_flags)
+{
+    return amisnap_manifest_writer_volume_end(&rw->mw, maxnamelen, caps_flags);
+}
+
 /* Shared by both amisnap_repo_writer_file() and the chunked writer
  * below: hashes, dedup-checks, and (if genuinely new) writes one
  * content object, filling in its content_ref. Never touches the

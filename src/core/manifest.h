@@ -86,6 +86,12 @@ int amisnap_manifest_writer_snap(amisnap_manifest_writer *w, const amisnap_snap_
 
 int amisnap_manifest_writer_volume(amisnap_manifest_writer *w, const amisnap_volume_meta *vol);
 
+/* Optional, after a volume's last entry (REC_VOLEND): its capabilities,
+ * which are only known once it has been scanned. Leave
+ * amisnap_volume_meta.has_caps 0 when using this. */
+int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxnamelen,
+                                        uint16_t caps_flags);
+
 /* Wraps meta.h's REC_ENTRY codec; same error contract as
  * amisnap_meta_encode_entry (AMISNAP_ERR_TOO_LONG on an oversized
  * path/comment/link -- the caller must fail that entry, per format.md
@@ -123,6 +129,7 @@ typedef struct {
     int (*on_snap)(void *user, const amisnap_snap_meta *snap);
     int (*on_volume)(void *user, const amisnap_volume_meta *vol);
     int (*on_entry)(void *user, const amisnap_entry_meta *entry);
+    int (*on_volume_end)(void *user, uint16_t maxnamelen, uint16_t caps_flags);
 } amisnap_manifest_visitor;
 
 /* Parses and validates a complete manifest buffer: common header

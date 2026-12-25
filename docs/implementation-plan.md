@@ -306,8 +306,13 @@ First part of #34 (`docs/format-proposal.md`, stage 2). `scan.c` reads
 each directory whole, sorts it and declares REC_SNAP's ORDER; the index
 sorts by the same `amisnap_path_cmp()`. Exact bytes, no case folding.
 Costs the listing of every directory on the current path in memory. The
-sort is a bottom-up merge sort (`listsort.c`), so no recursion. Next:
-stream both manifests and drop the index.
+sort is a bottom-up merge sort (`listsort.c`), so no recursion.
+
+`SNAPSHOT` now walks the source once: what is only known afterwards
+(VOL_CAPS) goes in REC_VOLEND, after the entries. Unchanged 10k files:
+2151 ticks (~43s), against ~2130 unsorted with two walks.
+
+Next: stream both manifests and drop the index.
 
 ### Host-CI m68k runner: migrated from vamos to volamos (2026-10-30)
 

@@ -339,11 +339,9 @@ static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t pat
     return rc;
 }
 
-int amisnap_scan_volume(const char *root_path, const amisnap_scan_visitor *visitor,
-                         const amisnap_exclude_list *exclude,
-                         amisnap_scan_caps *caps, amisnap_scan_result *result)
+int amisnap_scan_dostype(const char *root_path, uint32_t *dostype)
 {
-    BPTR root_lock;
+    BPTR lock;
     struct InfoData *id; /* AllocMem, NOT a stack struct: Info()'s own
                           * SPECIAL NOTE says "InfoData structure must
                           * be longword aligned" -- same m68k-stack-is-
@@ -352,6 +350,24 @@ int amisnap_scan_volume(const char *root_path, const amisnap_scan_visitor *visit
                           * InfoData, but Exec's AllocMem is documented
                           * to always return long-word-aligned storage,
                           * which satisfies this just as well. */
+
+    *dostype = 0;
+    lock = Lock((STRPTR)root_path, ACCESS_READ);
+    if (!lock)
+        return AMISNAP_ERR_IO;
+    id = (struct InfoData *)AllocMem(sizeof(struct InfoData), MEMF_PUBLIC | MEMF_CLEAR);
+    if (id && Info(lock, id))
+        *dostype = (uint32_t)id->id_DiskType;
+    if (id) FreeMem(id, sizeof(struct InfoData));
+    UnLock(lock);
+    return id ? AMISNAP_OK : AMISNAP_ERR_NOMEM;
+}
+
+int amisnap_scan_volume(const char *root_path, const amisnap_scan_visitor *visitor,
+                         const amisnap_exclude_list *exclude,
+                         amisnap_scan_caps *caps, amisnap_scan_result *result)
+{
+    BPTR root_lock;
     struct FileInfoBlock *fib; /* AllocDosObject(DOS_FIB), NOT a stack
                                 * struct: Examine() hands the FIB to the
                                 * handler as a BPTR (addr >> 2), so it
@@ -380,17 +396,6 @@ int amisnap_scan_volume(const char *root_path, const amisnap_scan_visitor *visit
         UnLock(root_lock);
         return AMISNAP_ERR_NOMEM;
     }
-
-    id = (struct InfoData *)AllocMem(sizeof(struct InfoData), MEMF_PUBLIC | MEMF_CLEAR);
-    if (!id) {
-        FreeDosObject(DOS_FIB, fib);
-        UnLock(root_lock);
-        return AMISNAP_ERR_NOMEM;
-    }
-
-    if (Info(root_lock, id))
-        caps->dostype = (uint32_t)id->id_DiskType;
-    FreeMem(id, sizeof(struct InfoData));
 
     /* The root's own metadata: nothing else will emit it, since
      * nothing enumerates the root as a child of anything within this

@@ -105,12 +105,41 @@ static void build_sample(amisnap_manifest_writer *w)
     TEST_CHECK(amisnap_manifest_writer_entry(w, &e) == AMISNAP_OK);
 }
 
+static int on_volume_end(void *user, uint16_t maxnamelen, uint16_t caps_flags)
+{
+    *(uint32_t *)user = ((uint32_t)maxnamelen << 16) | caps_flags;
+    return 0;
+}
+
+static void volume_end_tests(void)
+{
+    amisnap_manifest_writer w;
+    amisnap_manifest_visitor v;
+    amisnap_buf out;
+    uint32_t got = 0;
+
+    amisnap_manifest_writer_init(&w);
+    build_sample(&w);
+    TEST_CHECK(amisnap_manifest_writer_volume_end(&w, 31, AMISNAP_VOLCAP_OWNER) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_writer_finish(&w, "0123456789abcdef", &out) == AMISNAP_OK);
+    amisnap_manifest_writer_free(&w);
+    memset(&v, 0, sizeof(v)); /* a reader that doesn't care skips it */
+    TEST_CHECK(amisnap_manifest_decode(out.data, out.len, &v) == AMISNAP_OK);
+    v.user = &got;
+    v.on_volume_end = on_volume_end;
+    TEST_CHECK(amisnap_manifest_decode(out.data, out.len, &v) == AMISNAP_OK);
+    TEST_CHECK(got == ((31u << 16) | AMISNAP_VOLCAP_OWNER));
+    amisnap_buf_free(&out);
+}
+
 void run_manifest_tests(void)
 {
     amisnap_manifest_writer w;
     amisnap_buf out;
     collected c;
     amisnap_manifest_visitor v;
+
+    volume_end_tests();
 
     memset(&c, 0, sizeof(c));
     memset(&v, 0, sizeof(v));

@@ -14,7 +14,7 @@ comment, owner, size) differs from the previous snapshot's record, OR
 its archive bit is currently clear. A file that passes all of those
 checks is reused without the file being opened, read or hashed. In the
 project's own benchmark harness (an emulated 68030 at 50MHz), a repeat
-`SNAPSHOT` of a 10,000-file tree with nothing changed takes about 42
+`SNAPSHOT` of a 10,000-file tree with nothing changed takes about 43
 seconds, against a 60-second target.
 
 `PARANOID` mode (re-reading and re-hashing every "unchanged" file below

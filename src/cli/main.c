@@ -608,12 +608,6 @@ static int check_ctrl_c(void *user)
     return CheckSignal(SIGBREAKF_CTRL_C) != 0;
 }
 
-static int caps_only_on_entry(void *user, const amisnap_entry_meta *entry)
-{
-    (void)user; (void)entry;
-    return 0;
-}
-
 typedef struct {
     amisnap_repo_writer *rw;
     const char *source_root;
@@ -1211,8 +1205,9 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     amisnap_snap_meta snap;
     amisnap_volume_meta vol;
     amisnap_scan_caps caps;
-    amisnap_scan_result caps_pass_result, real_result;
-    amisnap_scan_visitor caps_visitor, real_visitor;
+    amisnap_scan_result scan_result;
+    amisnap_scan_visitor visitor;
+    uint32_t dostype;
     snapshot_ctx ctx;
     struct DateStamp now;
     char snapid[17];
@@ -1278,19 +1273,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
         return RETURN_ERROR;
     }
 
-    /* Pass 1: caps-only walk (dostype/maxnamelen/owner_supported) so
-     * REC_VOLUME can be written with real, complete data before any
-     * REC_ENTRY -- format.md's required record order means VOL_CAPS
-     * can't be patched in after the fact once entries have started
-     * streaming into the manifest writer. This costs a second
-     * directory-only walk (no file content read), not a second
-     * content read -- see this function's own note in
-     * implementation-plan.md's CLI wiring entry for the trade-off. */
-    caps_visitor.user = NULL;
-    caps_visitor.on_entry = caps_only_on_entry;
-    caps_visitor.on_dir_failed = NULL;
-    rc = amisnap_scan_volume(source, &caps_visitor, have_exclude ? &exclude : NULL, &caps,
-                              &caps_pass_result);
+    rc = amisnap_scan_dostype(source, &dostype);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: cannot scan \"%s\" (error %d)\n", source, rc);
         amisnap_repo_lock_release(&be);
@@ -1348,10 +1331,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     vol.vol_root = (const uint8_t *)source;
     vol.vol_root_len = strlen(source);
     vol.has_dostype = 1;
-    vol.dostype = caps.dostype;
-    vol.has_caps = 1;
-    vol.maxnamelen = caps.maxnamelen;
-    vol.caps_flags = caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0;
+    vol.dostype = dostype;
     rc = amisnap_repo_writer_volume(&rw, &vol);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: cannot record volume info (error %d)\n", rc);
@@ -1391,12 +1371,15 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     ctx.files_failed = 0;
     ctx.files_unchanged = 0;
     ctx.files_paranoid_mismatch = 0;
-    real_visitor.user = &ctx;
-    real_visitor.on_entry = snapshot_on_entry;
-    real_visitor.on_dir_failed = snapshot_on_dir_failed;
-    rc = amisnap_scan_volume(source, &real_visitor, have_exclude ? &exclude : NULL, &caps,
-                              &real_result);
+    visitor.user = &ctx;
+    visitor.on_entry = snapshot_on_entry;
+    visitor.on_dir_failed = snapshot_on_dir_failed;
+    rc = amisnap_scan_volume(source, &visitor, have_exclude ? &exclude : NULL, &caps,
+                              &scan_result);
     if (have_prev_index) amisnap_index_free(&prev_index);
+    if (rc == AMISNAP_OK)
+        rc = amisnap_repo_writer_volume_end(&rw, caps.maxnamelen,
+                                            caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: scan failed partway through (error %d)\n", rc);
         amisnap_repo_writer_free(&rw);
@@ -1418,10 +1401,10 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
 
     amilog("Snapshot %s: %lu dirs, %lu files (%lu unchanged, %lu failed), %lu links skipped, "
            "%lu dirs and %lu files excluded, %lu dirs failed (could not be read)\n",
-           snapid, (unsigned long)real_result.dirs_seen, (unsigned long)ctx.files_ok,
+           snapid, (unsigned long)scan_result.dirs_seen, (unsigned long)ctx.files_ok,
            (unsigned long)ctx.files_unchanged, (unsigned long)ctx.files_failed,
-           (unsigned long)real_result.links_skipped, (unsigned long)real_result.dirs_excluded,
-           (unsigned long)real_result.files_excluded, (unsigned long)real_result.dirs_failed);
+           (unsigned long)scan_result.links_skipped, (unsigned long)scan_result.dirs_excluded,
+           (unsigned long)scan_result.files_excluded, (unsigned long)scan_result.dirs_failed);
     if (ctx.entries_kept > 0)
         amilog("Kept %lu entries from the previous snapshot for files that could not be read\n",
                (unsigned long)ctx.entries_kept);
@@ -1431,7 +1414,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
                (unsigned long)ctx.files_paranoid_mismatch);
 
     if (have_exclude) amisnap_exclude_free(&exclude);
-    if (ctx.files_failed > 0 || real_result.links_skipped > 0 || real_result.dirs_failed > 0)
+    if (ctx.files_failed > 0 || scan_result.links_skipped > 0 || scan_result.dirs_failed > 0)
         return RETURN_WARN;
     return RETURN_OK;
 }

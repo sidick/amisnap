@@ -87,6 +87,7 @@ REC_SNAP = 0x8002
 REC_VOLUME = 0x8003
 REC_ENTRY = 0x8004
 REC_END = 0x8005
+REC_VOLEND = 0x0006
 
 # REC_REPO fields
 TAG_REPO_ID = 0x8010
@@ -492,6 +493,15 @@ def decode_snap(value):
     return out
 
 
+def decode_vol_caps(v):
+    if len(v) != 4:
+        raise FormatError("bad VOL_CAPS field length %d" % len(v))
+    maxnamelen, capflags = struct.unpack_from(">HH", v, 0)
+    return {"maxnamelen": maxnamelen,
+            "owner_supported": bool(capflags & 1),
+            "filenote_supported": bool(capflags & 2)}
+
+
 def decode_volume(value):
     fields = parse_fields(value)
     known = {TAG_VOL_ROOT, TAG_VOL_NAME, TAG_VOL_DOSTYPE, TAG_VOL_CREATED, TAG_VOL_CAPS}
@@ -507,12 +517,7 @@ def decode_volume(value):
         elif tag == TAG_VOL_CREATED:
             out["created"] = decode_datestamp(v)
         elif tag == TAG_VOL_CAPS:
-            if len(v) != 4:
-                raise FormatError("bad VOL_CAPS field length %d" % len(v))
-            maxnamelen, capflags = struct.unpack_from(">HH", v, 0)
-            out["maxnamelen"] = maxnamelen
-            out["owner_supported"] = bool(capflags & 1)
-            out["filenote_supported"] = bool(capflags & 2)
+            out.update(decode_vol_caps(v))
     if "vol_root" not in out:
         raise FormatError("REC_VOLUME missing required VOL_ROOT field")
     return out
@@ -644,6 +649,14 @@ def parse_manifest(buf):
                 raise FormatError("REC_ENTRY before any REC_VOLUME")
             current_entries.append(decode_entry(value))
             entry_count += 1
+        elif tag == REC_VOLEND:
+            if not volumes:
+                raise FormatError("REC_VOLEND before any REC_VOLUME")
+            fields = parse_fields(value)
+            require_no_unknown_critical(fields, {TAG_VOL_CAPS}, "REC_VOLEND")
+            for ftag, v in fields:
+                if ftag == TAG_VOL_CAPS:
+                    volumes[-1][0].update(decode_vol_caps(v))
         elif tag == REC_END:
             end = decode_end(value)
             if end["count"] != entry_count:

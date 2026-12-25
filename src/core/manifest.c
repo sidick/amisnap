@@ -9,6 +9,7 @@
 #define REC_SNAP_TAG   0x8002u
 #define REC_VOLUME_TAG 0x8003u
 #define REC_END_TAG    0x8005u
+#define REC_VOLEND_TAG 0x0006u
 
 #define TAG_CREATED    0x8020u
 #define TAG_HOSTNAME   0x0021u
@@ -95,6 +96,15 @@ int amisnap_manifest_writer_snap(amisnap_manifest_writer *w, const amisnap_snap_
     return AMISNAP_OK;
 }
 
+static int encode_caps(amisnap_buf *body, uint16_t maxnamelen, uint16_t caps_flags)
+{
+    uint8_t capsbuf[4];
+
+    amisnap_put_be16(capsbuf, maxnamelen);
+    amisnap_put_be16(capsbuf + 2, caps_flags);
+    return amisnap_buf_field(body, TAG_VOL_CAPS, capsbuf, sizeof(capsbuf));
+}
+
 static int encode_volume_body(amisnap_buf *body, const amisnap_volume_meta *vol)
 {
     int rc;
@@ -121,13 +131,8 @@ static int encode_volume_body(amisnap_buf *body, const amisnap_volume_meta *vol)
         rc = amisnap_buf_field(body, TAG_VOL_CREATED, datebuf, sizeof(datebuf));
         if (rc != AMISNAP_OK) return rc;
     }
-    if (vol->has_caps) {
-        uint8_t capsbuf[4];
-        amisnap_put_be16(capsbuf, vol->maxnamelen);
-        amisnap_put_be16(capsbuf + 2, vol->caps_flags);
-        rc = amisnap_buf_field(body, TAG_VOL_CAPS, capsbuf, sizeof(capsbuf));
-        if (rc != AMISNAP_OK) return rc;
-    }
+    if (vol->has_caps)
+        return encode_caps(body, vol->maxnamelen, vol->caps_flags);
     return AMISNAP_OK;
 }
 
@@ -145,6 +150,24 @@ int amisnap_manifest_writer_volume(amisnap_manifest_writer *w, const amisnap_vol
         rc = amisnap_buf_field(&w->body, REC_VOLUME_TAG, body.data, body.len);
     amisnap_buf_free(&body);
 
+    if (rc != AMISNAP_OK) w->error = rc;
+    return rc;
+}
+
+int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxnamelen,
+                                        uint16_t caps_flags)
+{
+    amisnap_buf body;
+    int rc;
+
+    if (w->error != AMISNAP_OK) return w->error;
+    if (!w->have_snap) { w->error = AMISNAP_ERR_MISSING_FIELD; return w->error; }
+
+    amisnap_buf_init(&body);
+    rc = encode_caps(&body, maxnamelen, caps_flags);
+    if (rc == AMISNAP_OK)
+        rc = amisnap_buf_field(&w->body, REC_VOLEND_TAG, body.data, body.len);
+    amisnap_buf_free(&body);
     if (rc != AMISNAP_OK) w->error = rc;
     return rc;
 }
@@ -416,6 +439,29 @@ int amisnap_manifest_decode(const uint8_t *data, size_t len, const amisnap_manif
                 rc = visitor->on_entry(visitor->user, &entry);
                 if (rc != 0) goto out;
             }
+            break;
+        }
+        case REC_VOLEND_TAG: {
+            amisnap_cursor f;
+            uint16_t ftag;
+            const uint8_t *fval;
+            size_t flen;
+
+            amisnap_cursor_init(&f, val, vlen);
+            while ((rc = amisnap_cursor_field(&f, &ftag, &fval, &flen)) == 1) {
+                if (ftag == TAG_VOL_CAPS) {
+                    if (flen != 4) { rc = AMISNAP_ERR_MALFORMED; goto out; }
+                    if (visitor->on_volume_end) {
+                        rc = visitor->on_volume_end(visitor->user, amisnap_get_be16(fval),
+                                                    amisnap_get_be16(fval + 2));
+                        if (rc != 0) goto out;
+                    }
+                } else if (ftag & AMISNAP_TAG_CRITICAL) {
+                    rc = AMISNAP_ERR_CRITICAL_TAG;
+                    goto out;
+                }
+            }
+            if (rc != 0) goto out;
             break;
         }
         case REC_END_TAG: {
