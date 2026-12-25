@@ -35,7 +35,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 
 COPPERLINE=${COPPERLINE:-copperline}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-600}
+BENCH=${BENCH:-1200}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 BIGFILE_BIN="$ROOT/build/copperline-fixtures/bigfile"
