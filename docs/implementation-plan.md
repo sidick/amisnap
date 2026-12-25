@@ -333,8 +333,12 @@ not:
   If it fails at the end, that attempt is dropped and made again without
   it. Nothing is committed from a damaged base.
 - An unsorted base counts as none (D7).
-- RESTORE still holds its manifest in memory: it must check all of it
-  before writing anything, and applies metadata in reverse.
+- RESTORE makes two passes over the manifest: the first checks it and
+  every object to be restored, the second restores. Between them it keeps
+  16 bytes of digest per piece read, so the second pass uses nothing the
+  first didn't check. Metadata is applied to a file at once and to a
+  directory when the walk leaves it, which replaces the reversed pass;
+  only the open directories are held. See `close_dirs()`.
 
 Measured on the unchanged 10k-file run, emulated 68030/50, 1MB chip: 1824
 ticks (~36s), down from 2151, with 2MB of fast RAM. The build before
@@ -447,7 +451,7 @@ failing in CI since the volamos migration above; `:2` fixes that.
   decision above — check the NDK autodocs before using anything newer
   than V37, and never call it without a version guard.
 - RAM target: comfortable on 4MB fast for ~50k files (manifests
-  streamed, never fully resident; RESTORE still has its own in memory); the encrypted/TLS cloud tier may
+  streamed, never fully resident); the encrypted/TLS cloud tier may
   document 8MB+.
 
 ## Stack management (StackSwap)

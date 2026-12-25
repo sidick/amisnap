@@ -15,6 +15,9 @@
 # so this measures the scan, the merge with that manifest and writing the
 # new one, not reading or hashing files.
 #
+# Last comes a RESTORE of all of it, untimed: with the machine's 2MB of
+# fast RAM it is the memory gate for that side.
+#
 # Prereqs: same as run.sh (copperline + a staged Kickstart ROM), plus
 # the bulkstage/timeit fixtures (`make copperline-fixtures`).
 set -eu
@@ -24,7 +27,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 
 COPPERLINE=${COPPERLINE:-copperline}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-300}
+BENCH=${BENCH:-1200}
 GATE_SECONDS=${GATE_SECONDS:-60}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
@@ -87,6 +90,13 @@ check_log snapshot1.log "^Snapshot "
 check_log timeit.log "^timeit: elapsed_ticks="
 check_log snapshot2.log "^Snapshot "
 check_log list.log " entries"
+check_log restore.log "^Restored .* 10000 files"
+if ! diff -r "$HERE/source-perf" "$HERE/repo-perf/restored" | grep -v '^Only in .*restored: tmp$' >"$OUT"; then
+    echo "ok: restored files are identical"
+else
+    echo "FAIL: restored files differ:"; head -5 "$OUT"
+    fail=1
+fi
 
 if [ "$fail" -eq 0 ]; then
     ticks=$(grep '^timeit: elapsed_ticks=' "$HERE/results-perf/timeit.log" | sed 's/.*=//')

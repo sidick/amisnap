@@ -155,8 +155,8 @@ static void plain_framed(void)
         uint8_t back[sizeof runs];
 
         TEST_CHECK(amisnap_backend_dir_open(DESTDIR, &dest) == AMISNAP_OK);
-        TEST_CHECK(amisnap_restore_manifest(&be, &dest, NULL, AMISNAP_OBJCOMP_FRAMED, NULL,
-                                            mf.data, mf.len, NULL, &rresult) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&be, &dest, NULL, AMISNAP_OBJCOMP_FRAMED,
+                                             snapid, NULL, &rresult) == AMISNAP_OK);
         TEST_CHECK(rresult.files_written == 2);
         amisnap_backend_close(&dest);
 

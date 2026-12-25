@@ -262,7 +262,7 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
         return AMISNAP_ERR_MISSING_FIELD;
     }
 
-    qsort(hs.hashes, hs.count, sizeof(*hs.hashes), hexcmp);
+    if (hs.count) qsort(hs.hashes, hs.count, sizeof(*hs.hashes), hexcmp);
 
     /* Step 3: sweep -- objects/ first, then tmp/ (order between these
      * two doesn't matter for correctness, only manifests-before-

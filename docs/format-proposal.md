@@ -645,7 +645,7 @@ code and the Python reader changed together.
 2. **Sorted writer (done).** Scanner sorts each directory; ORDER = 1; the
    reader checks order when declared. The index still does the lookups
    and now sorts by the same rule. Cross-check extended.
-3. **Streaming (done, except RESTORE and packs).** Streaming `get` on all three backends; WebDAV
+3. **Streaming (done, except packs).** Streaming `get` on all three backends; WebDAV
    tmp-then-MOVE or local spool. Streaming manifest writer and reader.
    Merge walk replaces the index (D7). REC_VOLEND removes the caps
    pre-pass. Gates: #34's acceptance list, peak memory on the 10k

@@ -24,19 +24,19 @@ as your everyday default, if you want that extra guarantee.
 
 ## Memory
 
-`SNAPSHOT` reads the previous snapshot's file list and writes the new one
-a piece at a time, so the number of files hardly matters. The 10,000-file
-test above runs on an emulated Amiga with 2MB of fast RAM. Two things do
-grow:
+Every command reads and writes a snapshot's file list a piece at a time,
+so the number of files hardly matters. `SNAPSHOT` and `RESTORE` of the
+10,000 files above are tested on an emulated Amiga with 2MB of fast RAM.
+Two things do grow, both in `SNAPSHOT`:
 
 - the listing of the drawer being read, and of those above it, is held in
   memory: a single drawer with very many files needs more;
 - with a WebDAV or S3 destination the new list is kept in memory until the
   end, about 135 bytes per file.
 
-`RESTORE` still loads the whole file list, because it checks all of it
-before it writes anything. Restoring a very large snapshot needs several
-megabytes; restoring one part of it with `SUBTREE=` does not reduce that.
+`RESTORE` reads everything it needs twice: first to check it, so that a
+damaged snapshot changes nothing at the destination, then to restore it.
+With `SUBTREE=` it checks only that part.
 
 ## Large files: chunking
 

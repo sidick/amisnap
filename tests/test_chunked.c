@@ -162,7 +162,8 @@ void run_chunked_tests(void)
         snprintf(key, sizeof(key), "snapshots/%s.mf", snapid);
         TEST_CHECK(amisnap_backend_get(&repo, key, &mf) == AMISNAP_OK);
 
-        TEST_CHECK(amisnap_restore_manifest(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, NULL, &rresult) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, NULL, &rresult) == AMISNAP_OK);
         TEST_CHECK(rresult.files_written == 2);
 
         TEST_CHECK(amisnap_backend_get(&dest, "a.bin", &got) == AMISNAP_OK);
@@ -315,8 +316,8 @@ void run_chunked_tests(void)
 
         TEST_CHECK(system("rm -rf " REPODIR "-many-dest") == 0);
         TEST_CHECK(amisnap_backend_dir_open(REPODIR "-many-dest", &dest4) == AMISNAP_OK);
-        TEST_CHECK(amisnap_restore_manifest(&repo4, &dest4, NULL, AMISNAP_OBJCOMP_RAW, NULL,
-                                             mf4.data, mf4.len, NULL, &rresult4) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo4, &dest4, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid4, NULL, &rresult4) == AMISNAP_OK);
         TEST_CHECK(rresult4.files_written == 1);
 
         TEST_CHECK(amisnap_backend_get(&dest4, "many.bin", &got4) == AMISNAP_OK);

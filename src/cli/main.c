@@ -481,15 +481,6 @@ static int resolve_snapid(amisnap_backend *be, const char *requested, char out[1
     }
 }
 
-/* Fetches and decodes the manifest for `snapid` from `be`. Caller
- * frees *mf_out via amisnap_buf_free() when done. */
-static int fetch_manifest(amisnap_backend *be, const char *snapid, amisnap_buf *mf_out)
-{
-    char key[32];
-    snprintf(key, sizeof(key), "snapshots/%s.mf", snapid);
-    return amisnap_backend_get(be, key, mf_out);
-}
-
 /* --- repository key: amisnap.repo (repo_header.h) + passphrase
  * unwrap (repo_crypto.h) -- every command that opens a repository
  * calls this once, right after open_backend(), and threads the
@@ -1734,7 +1725,6 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
 {
     amisnap_backend repo_be, dest_be;
     char snapid[17];
-    amisnap_buf mf;
     amisnap_restore_options opts;
     amisnap_restore_result result;
     amisnap_restore_meta_ctx meta_ctx;
@@ -1774,14 +1764,6 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         return RETURN_FAIL;
     }
 
-    rc = fetch_manifest(&repo_be, snapid, &mf);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: cannot read manifest %s (error %d)\n", snapid, rc);
-        amisnap_backend_close(&repo_be);
-        amisnap_backend_close(&dest_be);
-        return RETURN_FAIL;
-    }
-
     memset(&meta_ctx, 0, sizeof(meta_ctx));
     meta_ctx.dest_root = dest;
 
@@ -1794,10 +1776,8 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     opts.user = &meta_ctx;
     opts.should_abort = check_ctrl_c;
 
-    rc = amisnap_restore_manifest(&repo_be, &dest_be, rk.have ? &rk.sk : NULL,
-                                   rk.objcomp, snapid,
-                                   mf.data, mf.len, &opts, &result);
-    amisnap_buf_free(&mf);
+    rc = amisnap_restore_snapshot(&repo_be, &dest_be, rk.have ? &rk.sk : NULL,
+                                   rk.objcomp, snapid, &opts, &result);
     amisnap_backend_close(&repo_be);
     amisnap_backend_close(&dest_be);
 

@@ -1,4 +1,4 @@
-/* test_restore.c -- amisnap_restore_manifest() against real directory
+/* test_restore.c -- amisnap_restore_snapshot() against real directory
  * backends (repo source and restore destination are two separate
  * amisnap_backend_dir instances, exactly like a real restore-to-
  * alternate-path run).
@@ -136,6 +136,145 @@ static int should_abort_after_two(void *user)
     return ++(*calls) > 2;
 }
 
+/* The fixture's 7 entries are looked at twice, so this is in the second
+ * pass, the one that writes. */
+static int should_abort_after_ten(void *user)
+{
+    size_t *calls = (size_t *)user;
+    return ++(*calls) > 10;
+}
+
+typedef struct {
+    char order[256];
+    amisnap_backend *repo;
+    const char *snapid;
+    size_t calls;
+} order_ctx;
+
+static void record_order(void *user, const amisnap_entry_meta *entry)
+{
+    order_ctx *ctx = (order_ctx *)user;
+    size_t n = strlen(ctx->order);
+
+    snprintf(ctx->order + n, sizeof(ctx->order) - n, "%.*s%s;", (int)entry->path_len,
+             entry->path_len ? (const char *)entry->path : "", entry->has_comment ? "!" : "");
+}
+
+static void put_entry(amisnap_repo_writer *rw, const char *path, int type)
+{
+    amisnap_entry_meta e;
+
+    memset(&e, 0, sizeof(e));
+    e.path = (const uint8_t *)path; e.path_len = strlen(path);
+    e.type = (uint8_t)type;
+    if (type == AMISNAP_ETYPE_DIR) {
+        e.has_comment = 1; e.comment = (const uint8_t *)"c"; e.comment_len = 1;
+        TEST_CHECK(amisnap_repo_writer_entry(rw, &e) == AMISNAP_OK);
+    } else {
+        TEST_CHECK(amisnap_repo_writer_file(rw, &e, path, strlen(path)) == AMISNAP_OK);
+    }
+}
+
+/* Changes a path in the stored manifest at the first pass's last entry. */
+static int swap_manifest(void *user)
+{
+    order_ctx *ctx = (order_ctx *)user;
+
+    if (++ctx->calls == 9) {
+        char key[40];
+        amisnap_buf mf;
+        size_t i;
+
+        snprintf(key, sizeof(key), "snapshots/%s.mf", ctx->snapid);
+        TEST_CHECK(amisnap_backend_get(ctx->repo, key, &mf) == AMISNAP_OK);
+        for (i = 0; i + 3 < mf.len && memcmp(mf.data + i, "A/B", 3) != 0; i++) ;
+        TEST_CHECK(i + 3 < mf.len);
+        mf.data[i] = 'Q';
+        TEST_CHECK(amisnap_backend_put(ctx->repo, key, mf.data, mf.len) == AMISNAP_OK);
+        amisnap_buf_free(&mf);
+    }
+    return 0;
+}
+
+static void run_order_tests(void)
+{
+    amisnap_backend repo, dest;
+    amisnap_repo_writer rw;
+    amisnap_snap_meta snap;
+    amisnap_restore_options opts;
+    amisnap_restore_result r;
+    order_ctx ctx;
+    char snapid[17], key[AMISNAP_OBJECT_KEY_LEN];
+    uint8_t hash[32];
+
+    TEST_CHECK(system("rm -rf " REPODIR "-o " DESTDIR "-o") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-o", &repo) == AMISNAP_OK);
+    TEST_CHECK(amisnap_backend_dir_open(DESTDIR "-o", &dest) == AMISNAP_OK);
+    amisnap_repo_writer_init(&rw, &repo, NULL);
+    memset(&snap, 0, sizeof(snap));
+    TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+    put_entry(&rw, "", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "A", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "A/B", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "A/B/f", AMISNAP_ETYPE_FILE);
+    put_entry(&rw, "A/C", AMISNAP_ETYPE_FILE);
+    put_entry(&rw, "AB", AMISNAP_ETYPE_DIR); /* not in A */
+    put_entry(&rw, "Tmp", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "Tmp/g", AMISNAP_ETYPE_FILE);
+    put_entry(&rw, "z", AMISNAP_ETYPE_FILE);
+    TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
+    amisnap_repo_writer_free(&rw);
+
+    /* A directory after its contents, Tmp after every file, the root last. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&opts, 0, sizeof(opts));
+    opts.on_entry_restored = record_order;
+    opts.user = &ctx;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
+    TEST_CHECK(strcmp(ctx.order, "A/B/f;A/B!;A/C;A!;AB!;Tmp/g;z;Tmp!;!;") == 0);
+
+    memset(ctx.order, 0, sizeof(ctx.order));
+    opts.subtree_prefix = (const uint8_t *)"Tmp";
+    opts.subtree_prefix_len = 3;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
+    TEST_CHECK(strcmp(ctx.order, "Tmp/g;Tmp!;") == 0);
+
+    /* Damage elsewhere doesn't stand in the way of a subtree... */
+    amisnap_blake2s256("A/C", 3, hash);
+    amisnap_repo_object_key(hash, key);
+    TEST_CHECK(amisnap_backend_put(&repo, key, "A/X", 3) == AMISNAP_OK);
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
+    /* ...but in it, or without one, it stops everything before the first write. */
+    amisnap_backend_close(&dest);
+    TEST_CHECK(system("rm -rf " DESTDIR "-o") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(DESTDIR "-o", &dest) == AMISNAP_OK);
+    opts.subtree_prefix = (const uint8_t *)"A";
+    opts.subtree_prefix_len = 1;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) ==
+               AMISNAP_ERR_HASH_MISMATCH);
+    opts.subtree_prefix_len = 0;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) ==
+               AMISNAP_ERR_HASH_MISMATCH);
+    TEST_CHECK(r.dirs_created == 0 && r.files_written == 0);
+    TEST_CHECK(amisnap_backend_exists(&dest, "A") == 0);
+    TEST_CHECK(amisnap_backend_put(&repo, key, "A/C", 3) == AMISNAP_OK);
+
+    /* A manifest that changes between the passes is not acted on, though
+     * its END_HASH only comes at the end. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.repo = &repo;
+    ctx.snapid = snapid;
+    opts.should_abort = swap_manifest;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) ==
+               AMISNAP_ERR_HASH_MISMATCH);
+    TEST_CHECK(ctx.calls == 9);
+    TEST_CHECK(r.dirs_created == 0 && r.files_written == 0);
+
+    amisnap_backend_close(&repo);
+    amisnap_backend_close(&dest);
+    TEST_CHECK(system("rm -rf " REPODIR "-o " DESTDIR "-o") == 0);
+}
+
 void run_restore_tests(void)
 {
     amisnap_backend repo, dest;
@@ -150,7 +289,8 @@ void run_restore_tests(void)
     mf = build_and_commit(&repo, snapid);
 
     /* --- Full restore --- */
-    TEST_CHECK(amisnap_restore_manifest(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, NULL, &result) == AMISNAP_OK);
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, NULL, &result) == AMISNAP_OK);
     TEST_CHECK(result.files_written == 3); /* root.txt, Sub/nested.txt, Sub/empty.txt */
     TEST_CHECK(result.dirs_created == 3);  /* "", Empty, Sub */
     TEST_CHECK(result.links_skipped == 1);
@@ -198,7 +338,8 @@ void run_restore_tests(void)
         opts6.on_entry_restored = record_entry_restored;
         opts6.user = &ctx;
 
-        TEST_CHECK(amisnap_restore_manifest(&repo, &dest6, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, &opts6, &r6) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest6, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, &opts6, &r6) == AMISNAP_OK);
         /* every non-link entry: "", root.txt, Empty, Sub, Sub/nested.txt, Sub/empty.txt */
         TEST_CHECK(ctx.count == 6);
         TEST_CHECK(ctx.sub_children_existed == 1);
@@ -220,7 +361,8 @@ void run_restore_tests(void)
         opts.subtree_prefix = (const uint8_t *)"Sub";
         opts.subtree_prefix_len = 3;
 
-        TEST_CHECK(amisnap_restore_manifest(&repo, &dest2, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, &opts, &r2) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest2, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, &opts, &r2) == AMISNAP_OK);
         TEST_CHECK(r2.dirs_created == 1);   /* "Sub" itself */
         TEST_CHECK(r2.files_written == 2);  /* Sub/nested.txt, Sub/empty.txt */
         /* everything else ("", root.txt, Empty, LinkToWork) is outside
@@ -240,7 +382,8 @@ void run_restore_tests(void)
             memset(&opts3, 0, sizeof(opts3));
             opts3.subtree_prefix = (const uint8_t *)"Su";
             opts3.subtree_prefix_len = 2;
-            TEST_CHECK(amisnap_restore_manifest(&repo, &dest3, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, &opts3, &r3) == AMISNAP_OK);
+            TEST_CHECK(amisnap_restore_snapshot(&repo, &dest3, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, &opts3, &r3) == AMISNAP_OK);
             TEST_CHECK(r3.dirs_created == 0 && r3.files_written == 0);
             amisnap_backend_close(&dest3);
             TEST_CHECK(system("rm -rf " DESTDIR "3") == 0);
@@ -267,7 +410,8 @@ void run_restore_tests(void)
 
         TEST_CHECK(system("rm -rf " DESTDIR "4") == 0);
         TEST_CHECK(amisnap_backend_dir_open(DESTDIR "4", &dest4) == AMISNAP_OK);
-        TEST_CHECK(amisnap_restore_manifest(&repo, &dest4, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, NULL, &r4) == AMISNAP_ERR_NOT_FOUND);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest4, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, NULL, &r4) == AMISNAP_ERR_NOT_FOUND);
         amisnap_backend_close(&dest4);
         TEST_CHECK(system("rm -rf " DESTDIR "4") == 0);
 
@@ -294,7 +438,8 @@ void run_restore_tests(void)
 
         TEST_CHECK(system("rm -rf " DESTDIR "5") == 0);
         TEST_CHECK(amisnap_backend_dir_open(DESTDIR "5", &dest5) == AMISNAP_OK);
-        TEST_CHECK(amisnap_restore_manifest(&repo, &dest5, NULL, AMISNAP_OBJCOMP_RAW, NULL, mf.data, mf.len, NULL, &r5) == AMISNAP_ERR_HASH_MISMATCH);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest5, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid, NULL, &r5) == AMISNAP_ERR_HASH_MISMATCH);
         /* The corrupted file itself must never have been written. */
         TEST_CHECK(amisnap_backend_exists(&dest5, "Sub/nested.txt") == 0);
         amisnap_backend_close(&dest5);
@@ -348,8 +493,8 @@ void run_restore_tests(void)
                 TEST_CHECK(amisnap_backend_get(&urepo, mfkey, &umf) == AMISNAP_OK);
             }
 
-            TEST_CHECK(amisnap_restore_manifest(&urepo, &udest, NULL, AMISNAP_OBJCOMP_RAW, NULL,
-                                                 umf.data, umf.len, NULL, &ur) == AMISNAP_ERR_UNSAFE_PATH);
+            TEST_CHECK(amisnap_restore_snapshot(&urepo, &udest, NULL, AMISNAP_OBJCOMP_RAW,
+                                             usnapid, NULL, &ur) == AMISNAP_ERR_UNSAFE_PATH);
             TEST_CHECK(ur.files_written == 0 && ur.dirs_created == 0);
 
             amisnap_buf_free(&umf);
@@ -385,11 +530,15 @@ void run_restore_tests(void)
         opts6.should_abort = should_abort_after_two;
         opts6.user = &calls;
 
-        TEST_CHECK(amisnap_restore_manifest(&repo6, &dest6, NULL, AMISNAP_OBJCOMP_RAW, NULL,
-                                             mf6.data, mf6.len, &opts6, &r6) == AMISNAP_ERR_ABORTED);
-        /* The fixture has 6 entries total (root, root.txt, Empty,
-         * Sub, Sub/nested.txt, Sub/empty.txt) -- aborting after 2
-         * means strictly fewer than that were ever created/written. */
+        TEST_CHECK(amisnap_restore_snapshot(&repo6, &dest6, NULL, AMISNAP_OBJCOMP_RAW,
+                                             snapid6, &opts6, &r6) == AMISNAP_ERR_ABORTED);
+        TEST_CHECK(r6.dirs_created + r6.files_written == 0); /* still checking */
+
+        calls = 0;
+        opts6.should_abort = should_abort_after_ten;
+        TEST_CHECK(amisnap_restore_snapshot(&repo6, &dest6, NULL, AMISNAP_OBJCOMP_RAW, snapid6,
+                                             &opts6, &r6) == AMISNAP_ERR_ABORTED);
+        TEST_CHECK(r6.dirs_created + r6.files_written > 0);
         TEST_CHECK(r6.dirs_created + r6.files_written < 6);
 
         amisnap_buf_free(&mf6);
@@ -402,4 +551,6 @@ void run_restore_tests(void)
     amisnap_backend_close(&repo);
     amisnap_backend_close(&dest);
     TEST_CHECK(system("rm -rf " REPODIR " " DESTDIR) == 0);
+
+    run_order_tests();
 }

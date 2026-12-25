@@ -124,12 +124,12 @@ are always preserved under `DEST=`, even for a subtree restore --
 restoring `SUBTREE=Work/Projects` into `DEST=RAM:Recovered` produces
 `RAM:Recovered/Work/Projects/...`, not a flattened copy.
 
-Every restored file's content is verified against its recorded
-BLAKE2s-256 hash before being written; restore aborts immediately on a
-hash mismatch or a missing object rather than writing unverified
-content. Metadata (protection, comment, datestamp, owner where
-supported) is applied last, after content, so a restrictive protection
-mask never blocks the restore of the file's own content first.
+Everything to be restored is read and checked first, so a damaged or
+missing object stops the restore before anything is written. With
+`SUBTREE=`, damage elsewhere in the snapshot doesn't matter. Each file is
+checked again as it is written. Metadata (protection, comment, datestamp,
+owner where supported) is applied after content, so a restrictive
+protection mask never blocks the restore itself.
 
 ## LIST
 

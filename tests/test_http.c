@@ -44,6 +44,7 @@ static void run_request_builder_tests(void)
     TEST_CHECK(amisnap_http_build_request(&out, "GET", "/objects/ab/xyz", "example.com",
                                            NULL, 0, NULL, 0) == AMISNAP_OK);
     TEST_CHECK(out.len > 0);
+    TEST_CHECK(amisnap_buf_bytes(&out, "", 1) == AMISNAP_OK); /* a NUL, for strstr() */
     TEST_CHECK(memcmp(out.data, "GET /objects/ab/xyz HTTP/1.1\r\n", 30) == 0);
     TEST_CHECK(strstr((char *)out.data, "Host: example.com\r\n") != NULL);
     TEST_CHECK(strstr((char *)out.data, "Connection: keep-alive\r\n") != NULL);
@@ -57,12 +58,13 @@ static void run_request_builder_tests(void)
     amisnap_buf_init(&out);
     TEST_CHECK(amisnap_http_build_request(&out, "PUT", "/repo/objects/ab/xyz", "10.0.0.5:8080",
                                            hdrs, 2, body, sizeof(body) - 1) == AMISNAP_OK);
+    TEST_CHECK(amisnap_buf_bytes(&out, "", 1) == AMISNAP_OK);
     TEST_CHECK(strstr((char *)out.data, "PUT /repo/objects/ab/xyz HTTP/1.1\r\n") != NULL);
     TEST_CHECK(strstr((char *)out.data, "Host: 10.0.0.5:8080\r\n") != NULL);
     TEST_CHECK(strstr((char *)out.data, "Content-Length: 5\r\n") != NULL);
     TEST_CHECK(strstr((char *)out.data, "Depth: 1\r\n") != NULL);
     TEST_CHECK(strstr((char *)out.data, "Authorization: Basic dXNlcjpwYXNz\r\n") != NULL);
-    TEST_CHECK(memcmp(out.data + out.len - 5, "hello", 5) == 0); /* body is the very last bytes */
+    TEST_CHECK(memcmp(out.data + out.len - 6, "hello", 6) == 0); /* body is the very last bytes */
     amisnap_buf_free(&out);
 }
 

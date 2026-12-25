@@ -12,8 +12,19 @@
 /* Bytes read from the backend at a time; a multiple of ChaCha20's 64. */
 #define AMISNAP_MANIFEST_BLOCK (32u * 1024u)
 
+/* A digest of everything read from the backend, piece by piece, so that a
+ * second pass over the manifest can trust each record at once: filled by a
+ * pass that ran to its final 0, then compared by the next. 16 bytes per
+ * piece. Zero it first. */
+typedef struct {
+    uint8_t (*digest)[16];
+    size_t count, cap, pos;
+    int compare;
+} amisnap_manifest_pins;
+
 typedef struct {
     amisnap_manifest_reader rd;
+    amisnap_manifest_pins *pins; /* or NULL */
     amisnap_backend *be;
     void *handle;
     const amisnap_repo_subkeys *subkeys; /* NULL for a plain repository */
@@ -38,6 +49,13 @@ typedef struct {
  * `m` must stay where it is until closed. */
 int amisnap_repo_manifest_begin(amisnap_repo_manifest *m, amisnap_backend *be,
                                  const amisnap_repo_subkeys *subkeys, const char *snapid);
+
+/* The same with `pins`. With pins->compare set, a read that differs from the
+ * first pass fails with AMISNAP_ERR_HASH_MISMATCH before it is used. */
+int amisnap_repo_manifest_begin_pinned(amisnap_repo_manifest *m, amisnap_backend *be,
+                                        const amisnap_repo_subkeys *subkeys, const char *snapid,
+                                        amisnap_manifest_pins *pins);
+void amisnap_manifest_pins_free(amisnap_manifest_pins *pins);
 
 /* As amisnap_manifest_reader_next(). Only its final 0 says the manifest is
  * whole, genuine and the one asked for. What came before it was not yet

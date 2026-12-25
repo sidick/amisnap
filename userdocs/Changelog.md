@@ -46,6 +46,9 @@ will follow the project's usual `VERSION.REVISION` scheme
   snapshot's file list. See [Performance](Performance.md#memory). The
   first backup after updating reads every file once, because lists from
   earlier builds aren't in the order this needs.
+- **`RESTORE` with `SUBTREE=`** checks only the files it restores, not the
+  whole snapshot: faster, and damage elsewhere no longer stops it. It
+  also needs far less memory.
 - **Safer WebDAV uploads**: a file gets its real name on the server only
   once all of it has arrived, so a dropped connection can't leave a
   broken one behind. It also takes fewer requests than before.

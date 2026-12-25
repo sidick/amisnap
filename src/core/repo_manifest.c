@@ -8,6 +8,40 @@
 
 #define HOLD AMISNAP_REPO_MAC_SIZE
 
+/* Every read of the file goes through here. The same data makes both passes
+ * ask for the same lengths. */
+static int read_raw(amisnap_repo_manifest *m, void *dst, size_t want, size_t *got)
+{
+    amisnap_manifest_pins *p = m->pins;
+    uint8_t digest[32];
+    int rc = amisnap_backend_get_read(m->be, m->handle, dst, want, got);
+
+    if (rc != AMISNAP_OK || !p) return rc;
+    amisnap_blake2s256(dst, *got, digest);
+    if (p->compare) {
+        if (p->pos == p->count || memcmp(p->digest[p->pos], digest, sizeof(p->digest[0])) != 0)
+            return AMISNAP_ERR_HASH_MISMATCH;
+        p->pos++;
+        return AMISNAP_OK;
+    }
+    if (p->count == p->cap) {
+        size_t cap = p->cap ? p->cap * 2 : 32;
+        void *grown = realloc(p->digest, cap * sizeof(p->digest[0]));
+
+        if (!grown) return AMISNAP_ERR_NOMEM;
+        p->digest = (uint8_t (*)[16])grown;
+        p->cap = cap;
+    }
+    memcpy(p->digest[p->count++], digest, sizeof(p->digest[0]));
+    return AMISNAP_OK;
+}
+
+void amisnap_manifest_pins_free(amisnap_manifest_pins *pins)
+{
+    free(pins->digest);
+    memset(pins, 0, sizeof(*pins));
+}
+
 /* Refills m->block with decrypted bytes. None and AMISNAP_OK: the end, and
  * the MAC was right. */
 static int next_block(amisnap_repo_manifest *m)
@@ -20,8 +54,7 @@ static int next_block(amisnap_repo_manifest *m)
     m->plain_pos = m->plain_len = 0;
     if (m->finished) return AMISNAP_OK;
 
-    rc = amisnap_backend_get_read(m->be, m->handle, m->block + m->have,
-                                  AMISNAP_MANIFEST_BLOCK + HOLD - m->have, &got);
+    rc = read_raw(m, m->block + m->have, AMISNAP_MANIFEST_BLOCK + HOLD - m->have, &got);
     if (rc != AMISNAP_OK) return rc;
     if (got < AMISNAP_MANIFEST_BLOCK + HOLD - m->have) m->finished = 1;
     m->have += got;
@@ -58,7 +91,7 @@ static int read_plain(void *user, void *dst_v, size_t want, size_t *got)
     m->head_left -= n;
 
     if (!m->subkeys) {
-        rc = amisnap_backend_get_read(m->be, m->handle, dst + n, want - n, got);
+        rc = read_raw(m, dst + n, want - n, got);
         *got += n;
         return rc;
     }
@@ -80,6 +113,13 @@ static int read_plain(void *user, void *dst_v, size_t want, size_t *got)
 int amisnap_repo_manifest_begin(amisnap_repo_manifest *m, amisnap_backend *be,
                                  const amisnap_repo_subkeys *subkeys, const char *snapid)
 {
+    return amisnap_repo_manifest_begin_pinned(m, be, subkeys, snapid, NULL);
+}
+
+int amisnap_repo_manifest_begin_pinned(amisnap_repo_manifest *m, amisnap_backend *be,
+                                        const amisnap_repo_subkeys *subkeys, const char *snapid,
+                                        amisnap_manifest_pins *pins)
+{
     char key[40];
     uint16_t flags;
     size_t got, body;
@@ -88,6 +128,8 @@ int amisnap_repo_manifest_begin(amisnap_repo_manifest *m, amisnap_backend *be,
     memset(m, 0, sizeof(*m));
     m->be = be;
     m->subkeys = subkeys;
+    m->pins = pins;
+    if (pins) pins->pos = 0;
     snprintf(m->snapid, sizeof(m->snapid), "%s", snapid);
     snprintf(key, sizeof(key), "snapshots/%s.mf", m->snapid);
 
@@ -95,7 +137,7 @@ int amisnap_repo_manifest_begin(amisnap_repo_manifest *m, amisnap_backend *be,
     if (rc != AMISNAP_OK) return rc;
     amisnap_manifest_reader_init(&m->rd, read_plain, m);
 
-    rc = amisnap_backend_get_read(be, m->handle, m->head, sizeof(m->head), &got);
+    rc = read_raw(m, m->head, sizeof(m->head), &got);
     if (rc == AMISNAP_OK)
         rc = amisnap_read_header(m->head, got, AMISNAP_FTYPE_MANIFEST, &flags, &body);
     if (rc == AMISNAP_OK) {
@@ -109,7 +151,7 @@ int amisnap_repo_manifest_begin(amisnap_repo_manifest *m, amisnap_backend *be,
         m->block = (uint8_t *)malloc(AMISNAP_MANIFEST_BLOCK + HOLD);
         if (!m->block) rc = AMISNAP_ERR_NOMEM;
         if (rc == AMISNAP_OK)
-            rc = amisnap_backend_get_read(be, m->handle, m->nonce, sizeof(m->nonce), &got);
+            rc = read_raw(m, m->nonce, sizeof(m->nonce), &got);
         if (rc == AMISNAP_OK && got < sizeof(m->nonce)) rc = AMISNAP_ERR_TRUNCATED;
         amisnap_blake2s_init_key(&m->mac, 32, subkeys->manifest.mac, AMISNAP_REPO_KEY_SIZE);
         amisnap_blake2s_update(&m->mac, m->nonce, sizeof(m->nonce));

@@ -206,8 +206,8 @@ void run_repo_encrypted_tests(void)
         size_t got = 0;
 
         TEST_CHECK(amisnap_backend_dir_open(DESTDIR, &dest) == AMISNAP_OK);
-        TEST_CHECK(amisnap_restore_manifest(&be, &dest, &sk, AMISNAP_OBJCOMP_RAW, snapid, mf_raw.data, mf_raw.len,
-                                             NULL, &rresult) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&be, &dest, &sk, AMISNAP_OBJCOMP_RAW,
+                                             snapid, NULL, &rresult) == AMISNAP_OK);
         TEST_CHECK(rresult.files_written == 1);
         TEST_CHECK(rresult.bytes_written == sizeof(plaintext) - 1);
 

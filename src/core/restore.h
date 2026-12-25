@@ -1,5 +1,5 @@
 /* restore.h -- the portable content-restore layer: reconstructs file
- * content and directory structure from a decoded manifest into a
+ * content and directory structure from a snapshot into a
  * destination backend, per docs/format.md's own disaster-recovery
  * reading procedure ("for each entry concatenate its E_CONTENT objects
  * (verifying each against its name) and apply metadata as far as the
@@ -53,19 +53,15 @@ typedef struct {
     const uint8_t *subtree_prefix;
     size_t subtree_prefix_len;
 
-    /* Optional: called for each non-link entry once, after every
-     * entry's content/container has been created at `dest` (a distinct
-     * second pass over the manifest, run only if this is non-NULL --
-     * see restore.c's own on_entry_meta comment for why metadata can't
-     * be applied to a directory right after its own mkcol()). Still
-     * holds the entry's full metadata -- the hook point for applying
-     * protection/comment/datestamp/owner on Amiga. NULL is fine for a
-     * portable-core-only restore (e.g. these host tests). */
+    /* Optional: called once for each non-link entry, when nothing more
+     * will happen to it: for a file, once it is written; for a directory,
+     * after everything in it. The hook point for applying protection/
+     * comment/datestamp/owner on Amiga. NULL is fine for a portable-core-
+     * only restore (e.g. the host tests). */
     void (*on_entry_restored)(void *user, const amisnap_entry_meta *entry);
     void *user;
 
-    /* Optional: polled once per entry during both the content-write
-     * pass and the metadata pass (when on_entry_restored is set).
+    /* Optional: polled once per entry in both passes (see below).
      * Returning nonzero aborts the restore immediately with
      * AMISNAP_ERR_ABORTED -- what's already been written to `dest`
      * stays (this is a user-requested stop, not a corruption, so
@@ -85,62 +81,26 @@ typedef struct {
     size_t links_skipped;     /* soft/hard links -- see this header's own note above */
 } amisnap_restore_result;
 
-/* Before anything is written to `dest`, the whole snapshot is verified
- * (repo.h's amisnap_verify_manifest(), FULL mode -- every object
- * re-read and re-hashed) -- a missing or corrupt object is rejected via
- * AMISNAP_ERR_NOT_FOUND/AMISNAP_ERR_HASH_MISMATCH up front, with zero
- * writes to `dest`, rather than being discovered partway through a
- * restore that's already modified `dest` ("trust is everything": an
- * aborted restore must leave `dest` exactly as it found it). Each E_PATH is
- * also checked for an empty component (leading/doubled/trailing '/'),
- * a literal ".." component, or an embedded ':' -- any of those would
- * let a corrupted or tampered *unencrypted* manifest write outside
- * `dest` (the first and third on a real Amiga, ".." on a host build's
- * plain POSIX `dest`) -- aborting with AMISNAP_ERR_UNSAFE_PATH before
- * that entry is used as a destination key/path. Both checks cost an
- * extra full read of every object (the
- * verify pass) before the real one; see restore.c's own comment at the
- * call site for why that cost is accepted here.
+/* Reads the manifest twice, holding only the directories it is inside.
  *
- * Every object read for the actual restore is verified against its
- * declared BLAKE2s-256 hash before being written out (format.md's own
- * "verifying each against its name") -- AMISNAP_ERR_HASH_MISMATCH or
- * AMISNAP_ERR_NOT_FOUND on a corrupt or missing object aborts the whole
- * restore immediately (implementation-plan.md principle 1: a data-
- * losing bug is fatal, and silently writing out unverified or partial
- * content would be exactly that) -- in practice this should never fire
- * given the pre-flight FULL verify above, but is kept as a second,
- * independent check rather than trusted away.
- * Entries are processed in the manifest's own depth-first, directories
- * -before-contents order, so a directory's amisnap_backend_mkcol
- * always happens before anything is written under it. When
- * opts->on_entry_restored is set, the manifest is walked a second time
- * afterward, purely to invoke that callback once every entry's content/
- * container already exists -- see restore.c's on_entry_meta.
+ * The first pass writes nothing. It checks the manifest to its end, that
+ * no path could lead outside `dest` (AMISNAP_ERR_UNSAFE_PATH: an empty or
+ * ".." component, or a ':'), and re-hashes every object about to be
+ * restored, so that a damaged snapshot leaves `dest` as it was. Damage
+ * outside the chosen subtree doesn't matter and isn't looked for. The cost
+ * is reading every object twice.
  *
- * Returns AMISNAP_OK (check *result for what actually happened),
- * or the first error encountered (a manifest-decode error if
- * `manifest_data` itself never validated, AMISNAP_ERR_NOT_FOUND/
- * AMISNAP_ERR_HASH_MISMATCH from the pre-flight verify or
- * AMISNAP_ERR_UNSAFE_PATH from the path check, both with zero writes
- * performed, AMISNAP_ERR_ABORTED if opts->should_abort requested an
- * early stop, or a backend/hash error from partway through -- *result
- * reflects only what completed before the failure).
+ * The second pass restores. Each piece of the manifest must be what the
+ * first pass read, and each object is checked against its hash again.
  *
- * `manifest_data`/`manifest_len` are the raw manifest FILE bytes (as
- * fetched from the backend, still carrying the common header) --
- * decrypted internally (repo.h's amisnap_repo_open_manifest()) using
- * `subkeys`/`snapid` when the manifest turns out to be encrypted, and
- * every content object is likewise decrypted via
- * amisnap_repo_fetch_object() before being written to `dest`. Pass
- * subkeys=NULL, snapid=NULL for a CIPHER 0 repository. `objcomp` is
- * the repository header's object encoding (repo_header.h), forwarded
- * to every object fetch. */
-int amisnap_restore_manifest(amisnap_backend *repo, amisnap_backend *dest,
+ * Returns AMISNAP_OK (check *result for what actually happened) or the
+ * first error; *result then says what was written before it.
+ * AMISNAP_ERR_ABORTED if opts->should_abort asked to stop. Pass
+ * subkeys=NULL for a CIPHER 0 repository; `objcomp` is the repository
+ * header's object encoding (repo_header.h). */
+int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
                               const amisnap_repo_subkeys *subkeys, uint8_t objcomp,
-                              const char *snapid,
-                              const uint8_t *manifest_data, size_t manifest_len,
-                              const amisnap_restore_options *opts,
+                              const char *snapid, const amisnap_restore_options *opts,
                               amisnap_restore_result *result);
 
 #endif /* AMISNAP_RESTORE_H */
