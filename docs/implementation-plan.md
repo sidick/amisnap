@@ -350,9 +350,14 @@ failing in CI since the volamos migration above; `:2` fixes that.
 - **On-target comparison, 6.5.0b vs 16.2 (both libnix):** `run.sh`,
   `run-ffs.sh`, `run-uaem.sh` and `run-webdav.sh` pass on both. The
   binary is 199144 bytes, down from 212748.
-- **`run-perf.sh` misses its 60s gate on both compilers**, so this is
-  not a toolchain regression: 3038 ticks before the move, 3112 (~62s)
-  after, about 2% slower.
+  The AmiSSL (TLS 1.2, 1.3, insecure) and S3 on-target scripts pass on
+  16.2, as does `run-bigfile.sh` with its window raised to 1200s.
+- **`run-perf.sh` had drifted over its 60s gate** (3038 ticks on 6.5.0b,
+  3112 on 16.2). Not a code regression: 6f4252e, which recorded 26s in
+  August, measures 2935 ticks (58s) under today's Copperline 1.4.0, so
+  only compare numbers taken with the same Copperline. The fast path now
+  takes the size from `ExAll()` and no longer locks, examines or
+  re-protects an unchanged file: 2132 ticks (~42s).
 
 ## Minimum requirements
 

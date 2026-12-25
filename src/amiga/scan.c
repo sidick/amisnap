@@ -221,11 +221,14 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
     }
 
     /* AMISNAP_ETYPE_FILE (or an unrecognised ST_ value folded into it
-     * by amisnap_etype_from_st()) -- has_size/content are the
-     * caller's job (this module captures metadata only, per scan.h's
-     * own header comment), so leave them unset; a caller building a
-     * REC_ENTRY from this must fill has_size/content itself after
-     * reading the real file. */
+     * by amisnap_etype_from_st()) -- content is the caller's job (this
+     * module captures metadata only, per scan.h's own header comment),
+     * so it stays unset. The size is what the directory entry said at
+     * scan time: enough to compare against a previous snapshot, but a
+     * caller that reads the file must record the size it really read.
+     * ed_Size is ULONG and part of every type >= ED_SIZE. */
+    entry.has_size = 1;
+    entry.size = (uint64_t)ead->ed_Size;
     result->files_seen++;
     return visitor->on_entry(visitor->user, &entry);
 }

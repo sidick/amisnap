@@ -12,12 +12,10 @@ After the first full snapshot, a later `SNAPSHOT` only re-reads a file
 if its metadata (protection excluding the archive bit, datestamp,
 comment, owner, size) differs from the previous snapshot's record, OR
 its archive bit is currently clear. A file that passes all of those
-checks is reused without a single byte being read or hashed. On a real
-68020, a repeat `SNAPSHOT` of a 10,000-file tree with nothing changed
-completed in about 26 seconds in the project's own benchmark harness --
-comfortably under its own 60-second target, and faster than the
-same scan with the fast path disabled entirely (33.6s), not merely a
-recovery back to that baseline.
+checks is reused without the file being opened, read or hashed. In the
+project's own benchmark harness (an emulated 68030 at 50MHz), a repeat
+`SNAPSHOT` of a 10,000-file tree with nothing changed takes about 42
+seconds, against a 60-second target.
 
 `PARANOID` mode (re-reading and re-hashing every "unchanged" file below
 the chunk-size threshold to catch bytes that changed without any

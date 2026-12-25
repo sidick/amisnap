@@ -705,6 +705,25 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         const amisnap_entry_meta *prev;
         int unchanged;
 
+        prev = ctx->prev_index ? amisnap_index_lookup(ctx->prev_index, entry->path, entry->path_len) : NULL;
+
+        /* Pure fast path (metadata-first, no paranoid re-check): every
+         * field index_unchanged() checks, size included, came from the
+         * scan's own ExAll() and proves this file's bytes are identical
+         * to what the previous snapshot already has safely stored, so
+         * reuse its content refs verbatim without touching the file at
+         * all. No mark_backed_up(): index_unchanged() requires the
+         * archive bit to be set already. */
+        if (!ctx->paranoid && prev && amisnap_index_unchanged(prev, &e)) {
+            e.content = prev->content;
+            e.content_count = prev->content_count;
+            rc = amisnap_repo_writer_entry(ctx->rw, &e);
+            if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+            ctx->files_ok++;
+            ctx->files_unchanged++;
+            return 0;
+        }
+
         rc = amisnap_join_amiga_path(ctx->source_root, entry->path, entry->path_len, path, sizeof(path));
         if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
 
@@ -722,10 +741,9 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         UnLock(lock);
         FreeDosObject(DOS_FIB, fib);
 
-        /* scan.c deliberately never sets has_size/size (it's a
-         * metadata-only walk) -- this is the one place that does, and
-         * it must happen before the amisnap_index_unchanged() check
-         * below, which compares it.
+        /* Replace the scan's size with a fresh one now that the file
+         * is about to be read; the amisnap_index_unchanged() check
+         * below compares it.
          *
          * fib_Size is dos.h's `LONG` (signed), but "Number of bytes
          * in file" (its own autodoc) is inherently an unsigned count,
@@ -748,24 +766,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         e.has_size = 1;
         e.size = (uint64_t)(uint32_t)size;
 
-        prev = ctx->prev_index ? amisnap_index_lookup(ctx->prev_index, entry->path, entry->path_len) : NULL;
         unchanged = prev && amisnap_index_unchanged(prev, &e);
-
-        /* Pure fast path (metadata-first, no paranoid re-check): every
-         * field index_unchanged() checks already proves this file's
-         * bytes are identical to what the previous snapshot already
-         * has safely stored, so reuse its content refs verbatim
-         * without ever reading the file at all. */
-        if (unchanged && !ctx->paranoid) {
-            e.content = prev->content;
-            e.content_count = prev->content_count;
-            rc = amisnap_repo_writer_entry(ctx->rw, &e);
-            if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
-            ctx->files_ok++;
-            ctx->files_unchanged++;
-            if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
-            return 0;
-        }
 
         /* Files over the chunk threshold never get malloc'd whole --
          * a real Amiga's RAM budget can't always afford it -- so they
