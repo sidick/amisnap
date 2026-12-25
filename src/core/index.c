@@ -7,22 +7,7 @@
 
 typedef struct {
     amisnap_index *idx;
-    size_t volumes;
 } build_ctx;
-
-static int on_volume_cb(void *user, const amisnap_volume_meta *vol)
-{
-    build_ctx *bc = (build_ctx *)user;
-
-    if (bc->volumes++ == 0) {
-        bc->idx->vol_root = vol->vol_root;
-        bc->idx->vol_root_len = vol->vol_root_len;
-    } else {
-        bc->idx->vol_root = NULL;
-        bc->idx->vol_root_len = 0;
-    }
-    return 0;
-}
 
 static int on_entry_cb(void *user, const amisnap_entry_meta *entry)
 {
@@ -83,10 +68,8 @@ int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisn
     if (rc != AMISNAP_OK) return rc;
 
     bc.idx = out;
-    bc.volumes = 0;
     memset(&v, 0, sizeof(v));
     v.user = &bc;
-    v.on_volume = on_volume_cb;
     v.on_entry = on_entry_cb;
 
     rc = amisnap_manifest_decode(out->raw.data, out->raw.len, &v);
@@ -102,6 +85,40 @@ int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisn
     return AMISNAP_OK;
 }
 
+typedef struct {
+    const uint8_t *root;
+    size_t len;
+} vol_root_ctx;
+
+#define STOP_DECODE 1 /* any positive value: AMISNAP_ERR_* are negative */
+
+static int first_volume_cb(void *user, const amisnap_volume_meta *vol)
+{
+    vol_root_ctx *vr = (vol_root_ctx *)user;
+
+    vr->root = vol->vol_root;
+    vr->len = vol->vol_root_len;
+    return STOP_DECODE;
+}
+
+int amisnap_manifest_vol_root(const uint8_t *data, size_t len,
+                               const uint8_t **root, size_t *root_len)
+{
+    amisnap_manifest_visitor v;
+    vol_root_ctx vr;
+    int rc;
+
+    memset(&v, 0, sizeof(v));
+    v.user = &vr;
+    v.on_volume = first_volume_cb;
+    rc = amisnap_manifest_decode(data, len, &v);
+    if (rc != STOP_DECODE)
+        return rc == AMISNAP_OK ? AMISNAP_ERR_NOT_FOUND : rc;
+    *root = vr.root;
+    *root_len = vr.len;
+    return AMISNAP_OK;
+}
+
 void amisnap_index_free(amisnap_index *idx)
 {
     size_t i;
@@ -112,8 +129,6 @@ void amisnap_index_free(amisnap_index *idx)
     amisnap_buf_free(&idx->raw);
     idx->entries = NULL;
     idx->count = idx->cap = 0;
-    idx->vol_root = NULL;
-    idx->vol_root_len = 0;
 }
 
 const amisnap_entry_meta *amisnap_index_lookup(const amisnap_index *idx,

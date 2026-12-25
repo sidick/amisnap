@@ -183,6 +183,9 @@ EOF
     # --- a locked file and a locked directory (fixture/trouble.c) must be
     # kept from the previous snapshot, by name. RESTORE uses this very
     # snapshot, so the content checks below prove the copies are real.
+    # The newest snapshot is then of another SOURCE, which must be passed
+    # over: its entries are no base for this one.
+    check_log snapshot-other.log "^Snapshot .*1 dirs, 2 files (0 unchanged, 0 failed)"
     check_log trouble.log "^trouble: renamed=1 file=1 dir=1$"
     check_log trouble.log "^trouble: rc=5$"
     check_log snapshot-trouble.log "^Snapshot 0000ffff00000001: .*(0 unchanged, 1 failed)"

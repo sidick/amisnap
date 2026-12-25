@@ -87,10 +87,16 @@ assign, or subdirectory) inside `REPO=` (see
 
 **Files that can't be read** (locked by another program, a disk error)
 are named in the output, and the previous snapshot's copy is carried
-into the new one, so `PRUNE` can't delete the last good version. This
-needs the previous snapshot in the repository to be of the same
-`SOURCE=`; otherwise the file is named as not in this snapshot. Either
-way the return code is 5 (`WARN`).
+into the new one, so `PRUNE` can't delete the last good version. If
+there is no earlier copy, the file is named as not in this snapshot.
+Either way the return code is 5 (`WARN`).
+
+**Several sources in one repository** work independently: each
+`SNAPSHOT` compares against the newest snapshot of the same `SOURCE=`,
+looking up to 16 snapshots back. Write it the same way each time --
+`DH0:` and `Workbench:` count as different sources, even if they are the
+same disk (upper and lower case don't matter). If none is found, every
+file is read again, but nothing already stored is stored twice.
 
 **A clock that isn't set**, or is behind the newest snapshot, gets a
 warning. The snapshot is still good and still counts as the newest for

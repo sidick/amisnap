@@ -122,8 +122,11 @@ check_log snapshot-noarc.log "^Snapshot .*(0 unchanged, 0 failed)"
 # --- fixture/trouble.c puts the clock behind the newest snapshot. The
 # next one must still sort last: RESTORE below picks it. (The locks that
 # fixture also takes do nothing on HOSTFS -- run-ffs.sh checks those.)
+# The newest snapshot is then of another SOURCE, which must be passed
+# over: its entries are no base for this one.
+check_log snapshot-other.log "^Snapshot .*1 dirs, 2 files (0 unchanged, 0 failed)"
 check_log trouble.log "^trouble: renamed=1 "
-check_log snapshot-trouble.log "^Snapshot 0000ffff00000001: .*0 failed)"
+check_log snapshot-trouble.log "^Snapshot 0000ffff00000001: .*(2 unchanged, 0 failed)"
 check_log snapshot-trouble.log "^Warning: the clock is behind the newest snapshot"
 check_log restore.log "^Restored 0000ffff00000001:"
 check_log snapshot.log "^Warning: the clock is not set"

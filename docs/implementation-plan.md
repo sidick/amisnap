@@ -366,13 +366,15 @@ failing in CI since the volamos migration above; `:2` fixes that.
 
 - **An unreadable file keeps its previous entry.** It used to be counted
   as failed and left out, unnamed, so retention could delete the last
-  good copy. Only done when the previous snapshot has the same VOL_ROOT:
-  the "previous" one is just the newest in the repository, and another
-  volume's `S/Startup-Sequence` must never stand in for this one's. A
+  good copy. A
   file that is gone (ERROR_OBJECT_NOT_FOUND) is not kept.
 - **Snapids are always greater than every existing one.** They come from
   the clock, so a clock reset to 1978 made the new snapshot sort oldest:
   RESTORE ignored it and `PRUNE KEEP_LAST` deleted it first.
+- **The incremental base is the newest snapshot of the same SOURCE**, not
+  the newest of all: another volume's `S/Startup-Sequence` must never
+  stand in for this one's, and alternating two sources used to lose the
+  fast path every time. Looks at most 16 manifests back.
 - Found on the way: libnix's `opendir()` does not set errno, so listing a
   missing directory was an I/O error on the Amiga, not an empty list.
 - Tested on OFS/FFS in `run-ffs.sh`; Copperline's HOSTFS enforces neither

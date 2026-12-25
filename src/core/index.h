@@ -30,8 +30,6 @@ typedef struct {
     amisnap_buf raw;             /* owned copy of the manifest bytes entries' path/comment/link borrow into */
     amisnap_entry_meta *entries; /* owned array; each entry's .content is also an owned copy (manifest.h's decode scratch is reused across entries and cannot be borrowed past one callback) */
     size_t count, cap;
-    const uint8_t *vol_root;     /* the snapshot's VOL_ROOT, borrowed into raw; NULL unless it has exactly one volume */
-    size_t vol_root_len;
 } amisnap_index;
 
 /* Decodes `manifest_data`/`manifest_len` (format.md manifest bytes,
@@ -45,6 +43,12 @@ typedef struct {
 int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisnap_index *out);
 
 void amisnap_index_free(amisnap_index *idx);
+
+/* The first volume's VOL_ROOT, borrowed from `data`, without decoding the
+ * entries. The manifest is NOT validated: good enough to choose which one
+ * to build an index from, nothing more. */
+int amisnap_manifest_vol_root(const uint8_t *data, size_t len,
+                               const uint8_t **root, size_t *root_len);
 
 /* Binary search over amisnap_index_build()'s own path-sorted order --
  * originally an O(n) linear scan "fine for the ~50k-file target...

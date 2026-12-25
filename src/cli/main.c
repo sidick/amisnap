@@ -617,14 +617,12 @@ static int caps_only_on_entry(void *user, const amisnap_entry_meta *entry)
 typedef struct {
     amisnap_repo_writer *rw;
     const char *source_root;
-    const amisnap_index *prev_index; /* NULL on a first-ever backup (no previous snapshot) */
+    const amisnap_index *prev_index; /* the previous snapshot of this same SOURCE; NULL if none */
     int paranoid;
     int no_archive_bit; /* NOARCHIVEBIT: skip mark_backed_up() -- every file is always
                            * re-read+hashed next run, never the fast path, by the user's
                            * own choice (see cmd_snapshot's own TEMPLATE help text) */
     const amisnap_exclude_list *exclude; /* NULL if none */
-    int may_keep; /* prev_index is of this same SOURCE, so its entries may stand in
-                   * for files that can't be read now */
     size_t files_ok, files_failed, files_unchanged, files_paranoid_mismatch, entries_kept;
 } snapshot_ctx;
 
@@ -687,7 +685,7 @@ static int snapshot_file_failed(snapshot_ctx *ctx, const amisnap_entry_meta *ent
                                  const amisnap_entry_meta *prev, LONG ioerr, int rc)
 {
     char why[84];
-    int keep = ctx->may_keep && prev && prev->type == AMISNAP_ETYPE_FILE &&
+    int keep = prev && prev->type == AMISNAP_ETYPE_FILE &&
                ioerr != ERROR_OBJECT_NOT_FOUND;
 
     ctx->files_failed++;
@@ -726,7 +724,7 @@ static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len,
     char why[84];
     size_t first = 0, n = 0, i, kept = 0;
 
-    if (ctx->may_keep && ioerr != ERROR_OBJECT_NOT_FOUND)
+    if (ctx->prev_index && ioerr != ERROR_OBJECT_NOT_FOUND)
         n = amisnap_index_subtree(ctx->prev_index, (const uint8_t *)path, path_len, &first);
     for (i = first; i < first + n; i++) {
         const amisnap_entry_meta *e = &ctx->prev_index->entries[i];
@@ -1134,15 +1132,76 @@ static int parse_compress_arg(const char *word, int allow_none)
     return -1;
 }
 
+/* Is `source` the SOURCE= a snapshot recorded as its VOL_ROOT? Case and
+ * one trailing '/' don't count ("Work:A//" is a different place). */
 static int same_source(const char *source, const uint8_t *root, size_t root_len)
 {
-    char buf[256];
+    char a[256], b[256];
+    size_t alen = strlen(source);
 
-    if (root_len >= sizeof(buf))
+    if (alen >= sizeof(a) || root_len >= sizeof(b))
         return 0;
-    memcpy(buf, root, root_len);
-    buf[root_len] = '\0';
-    return str_ieq(source, buf);
+    memcpy(a, source, alen + 1);
+    memcpy(b, root, root_len);
+    b[root_len] = '\0';
+    if (alen > 1 && a[alen - 1] == '/' && a[alen - 2] != '/' && a[alen - 2] != ':')
+        a[alen - 1] = '\0';
+    if (root_len > 1 && b[root_len - 1] == '/' && b[root_len - 2] != '/' && b[root_len - 2] != ':')
+        b[root_len - 1] = '\0';
+    return str_ieq(a, b);
+}
+
+/* How many snapshots back to look for one of the same SOURCE. Each step
+ * downloads a whole manifest, so the first backup of a new volume into a
+ * long-lived repository must not walk all of it. */
+#define PREV_SEARCH_MAX 16
+
+/* Finds the newest snapshot of `source` and builds its index: a repository
+ * can hold several sources, so the newest snapshot of all may be of
+ * another one. A manifest that can't be read or decoded is reported and
+ * passed over -- it costs speed, not data. Returns 1 if *out was built.
+ * `newest_out` gets the newest snapid of any source, "" if there is none. */
+static int load_previous_index(amisnap_backend *be, const repo_key_ctx *rk, const char *source,
+                                amisnap_index *out, char newest_out[17])
+{
+    snapshot_list *list; /* heap: 17KB, about half the whole stack */
+    int found = 0, rc, i;
+
+    newest_out[0] = '\0';
+    list = (snapshot_list *)malloc(sizeof(*list));
+    if (!list) {
+        amilog_err("AmiSnap: not enough memory to look for a previous snapshot "
+                   "-- doing a full scan\n");
+        return 0;
+    }
+    rc = list_all_snapshots(be, list);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: could not list previous snapshots (error %d) -- doing a full scan\n", rc);
+        free(list);
+        return 0;
+    }
+    if (list->count > 0)
+        memcpy(newest_out, list->ids[list->count - 1], 17);
+
+    for (i = list->count - 1; i >= 0 && i >= list->count - PREV_SEARCH_MAX && !found; i--) {
+        const uint8_t *root;
+        size_t root_len;
+        amisnap_buf mf;
+
+        rc = fetch_and_open_manifest(be, rk, list->ids[i], &mf);
+        if (rc == AMISNAP_OK) {
+            rc = amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len);
+            if (rc == AMISNAP_OK && same_source(source, root, root_len)) {
+                rc = amisnap_index_build(mf.data, mf.len, out);
+                found = rc == AMISNAP_OK;
+            }
+            amisnap_buf_free(&mf);
+        }
+        if (rc != AMISNAP_OK)
+            amilog_err("AmiSnap: could not use previous snapshot %s (error %d)\n", list->ids[i], rc);
+    }
+    free(list);
+    return found;
 }
 
 /* AmiSnap did not exist before 2026, so an earlier date is a clock that
@@ -1321,48 +1380,22 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
         return RETURN_FAIL;
     }
 
-    /* Incremental fast path (implementation-plan.md's archive-bit
-     * policy, wired in here for the first time): if a previous
-     * snapshot exists, load its manifest into a lookup index so
-     * snapshot_on_entry() can recognize provably-unchanged files and
-     * skip re-reading/re-hashing their content. AMISNAP_ERR_NOT_FOUND
-     * (no previous snapshot at all) is the normal first-ever-backup
-     * case, not an error -- silently falls through to a full scan, as
-     * always. A previous manifest that fails to read or decode also
-     * degrades to a full scan rather than aborting this snapshot over
-     * it -- losing the speed-up is not the same class of problem as
-     * losing data (principle 1 is about the latter).
-     *
-     * Loaded under NOARCHIVEBIT too: that run re-reads every file, but
-     * still needs the previous entries for the ones it can't read. */
+    /* Incremental base (implementation-plan.md's archive-bit policy): the
+     * previous snapshot of this SOURCE, so snapshot_on_entry() can skip
+     * provably-unchanged files and stand in for unreadable ones. None is
+     * normal for a first backup; every file is then read. Loaded under
+     * NOARCHIVEBIT too, which re-reads every file but still needs the
+     * previous entries for the ones it can't. */
     if (now.ds_Days < DAYS_TO_2026)
         warn_clock(&now, "is not set");
     {
-        char prev_snapid[17];
-        int prc = resolve_snapid(&be, NULL, prev_snapid);
-        if (prc == AMISNAP_OK) {
-            amisnap_buf prev_mf;
-            char now_snapid[17];
+        char now_snapid[17], newest[17];
 
-            amisnap_repo_snapid_encode((uint32_t)now.ds_Days, (uint16_t)now.ds_Minute,
-                                       (uint16_t)now.ds_Tick, now_snapid);
-            if (strcmp(now_snapid, prev_snapid) < 0)
-                warn_clock(&now, "is behind the newest snapshot");
-            prc = fetch_and_open_manifest(&be, &rk, prev_snapid, &prev_mf);
-            if (prc == AMISNAP_OK) {
-                prc = amisnap_index_build(prev_mf.data, prev_mf.len, &prev_index);
-                amisnap_buf_free(&prev_mf);
-                if (prc == AMISNAP_OK) {
-                    have_prev_index = 1;
-                } else {
-                    amilog_err("AmiSnap: previous snapshot's manifest didn't decode (error %d) "
-                                    "-- doing a full scan instead of an incremental one\n", prc);
-                }
-            } else {
-                amilog_err("AmiSnap: could not read previous manifest (error %d) "
-                                "-- doing a full scan instead of an incremental one\n", prc);
-            }
-        }
+        have_prev_index = load_previous_index(&be, &rk, source, &prev_index, newest);
+        amisnap_repo_snapid_encode((uint32_t)now.ds_Days, (uint16_t)now.ds_Minute,
+                                   (uint16_t)now.ds_Tick, now_snapid);
+        if (strcmp(now_snapid, newest) < 0)
+            warn_clock(&now, "is behind the newest snapshot");
     }
 
     ctx.rw = &rw;
@@ -1371,8 +1404,6 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     ctx.paranoid = paranoid;
     ctx.no_archive_bit = no_archive_bit;
     ctx.exclude = have_exclude ? &exclude : NULL;
-    ctx.may_keep = have_prev_index && prev_index.vol_root &&
-                   same_source(source, prev_index.vol_root, prev_index.vol_root_len);
     ctx.entries_kept = 0;
     ctx.files_ok = 0;
     ctx.files_failed = 0;

@@ -6,7 +6,7 @@
  *    enforces that (run-ffs.sh); Copperline's HOSTFS ignores it. The
  *    file's archive bit is cleared first, or AmiSnap would see it as
  *    unchanged and have no reason to open it.
- *  - The newest manifest is first renamed to a far-future snapid, so the
+ *  - The newest manifest (snapshot-other's, of a different SOURCE) is first renamed to a far-future snapid, so the
  *    clock is behind the repository. (The id isn't stored inside an
  *    unencrypted manifest, so the renamed snapshot stays valid.)
  *

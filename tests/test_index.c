@@ -55,7 +55,8 @@ static void subtree_tests(void)
     amisnap_volume_meta vol;
     amisnap_buf mf;
     amisnap_index idx;
-    size_t i, first;
+    size_t i, first, root_len;
+    const uint8_t *root;
 
     amisnap_manifest_writer_init(&w);
     memset(&snap, 0, sizeof(snap));
@@ -73,9 +74,14 @@ static void subtree_tests(void)
     TEST_CHECK(amisnap_manifest_writer_finish(&w, &mf) == AMISNAP_OK);
     amisnap_manifest_writer_free(&w);
     TEST_CHECK(amisnap_index_build(mf.data, mf.len, &idx) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len) == AMISNAP_OK);
+    TEST_CHECK(root_len == 5 && memcmp(root, "Work:", 5) == 0);
+    TEST_CHECK(amisnap_manifest_vol_root(mf.data, 9, &root, &root_len) < 0); /* truncated */
+    amisnap_buf_free(&mf);
+    mf = build_sample_manifest(); /* has no volume record */
+    TEST_CHECK(amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len) == AMISNAP_ERR_NOT_FOUND);
     amisnap_buf_free(&mf);
 
-    TEST_CHECK(idx.vol_root_len == 5 && memcmp(idx.vol_root, "Work:", 5) == 0);
     TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Sub", 3, &first) == 3);
     TEST_CHECK(idx.entries[first].path_len == 5 && memcmp(idx.entries[first].path, "Sub/a", 5) == 0);
     TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Sub/b", 5, &first) == 1);
