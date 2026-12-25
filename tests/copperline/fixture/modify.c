@@ -23,6 +23,10 @@ int main(void)
     if (fh) {
         Write(fh, (APTR)"CHANGED content\n", 16);
         Close(fh);
+        /* Copperline's HOSTFS keeps the archive bit across a rewrite;
+         * FFS clears it. Do it explicitly so run.sh tests the FFS
+         * behaviour. FIBF_DELETE is stage.c's other bit on this file. */
+        SetProtection((STRPTR)"Source:root.txt", FIBF_DELETE);
     }
     return 0;
 }

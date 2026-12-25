@@ -112,6 +112,10 @@ check_log snapshot2.log "^Snapshot .*(3 unchanged, 0 failed)"
 # --- ...but after modify.c touches exactly one file, only that one
 # must be re-read; the other two must still be recognized unchanged. --
 check_log snapshot3.log "^Snapshot .*(2 unchanged, 0 failed)"
+# --- A NOARCHIVEBIT snapshot runs between modify.c and snapshot3. The
+# write cleared root.txt's archive bit, and that run must leave it clear:
+# if it set the bit, snapshot3 above would report 3 unchanged, not 2. --
+check_log snapshot-noarc.log "^Snapshot .*(0 unchanged, 0 failed)"
 check_log list.log " entries"
 check_log verify.log "^Verify .*0 missing, 0 corrupt$"
 check_log restore.log "^Restored "

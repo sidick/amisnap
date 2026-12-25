@@ -854,7 +854,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         free(data);
         if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
         ctx->files_ok++;
-        mark_backed_up(path, e.prot);
+        if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
         return 0;
     }
 }
