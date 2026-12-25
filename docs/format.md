@@ -206,6 +206,18 @@ Common header (`ftype`=2), then records in this order:
 | 0x0021 | HOSTNAME   | string: user-configured machine label, may be absent |
 | 0x0022 | TOOLVER    | string: e.g. "AmiSnap 0.1" — forensic, never parsed |
 | 0x0023 | COMMENT    | string: user-supplied snapshot note |
+| 0x0024 | ORDER      | u8: 1 = the entries of every volume are in the entry order below. Absent or 0 = nothing promised beyond rule 3 above |
+
+**Entry order.** Ascending by E_PATH, compared as unsigned bytes, except
+that `/` ranks below every other byte; a path that starts another comes
+before it. So the root entry is first, and each directory is followed at
+once by everything under it. Case is not folded: filesystems disagree
+about how. Plain byte comparison is **not** this order (it puts
+`Sub.info` before `Sub/x`).
+
+Writers SHOULD use this order and declare it. A reader that relies on it
+MUST compare each path with the one before, and stop relying on it if
+they are the wrong way round.
 
 ### REC_VOLUME (tag 0x8003, critical)
 

@@ -32,7 +32,12 @@ typedef struct {
     int has_comment;
     const uint8_t *comment;
     size_t comment_len;
+
+    uint8_t order; /* AMISNAP_ORDER_*: what the writer promises about entries */
 } amisnap_snap_meta;
+
+#define AMISNAP_ORDER_NONE 0u
+#define AMISNAP_ORDER_TREE 1u /* ascending by amisnap_path_cmp() */
 
 /* VOL_CAPS flags (format.md REC_VOLUME table). */
 #define AMISNAP_VOLCAP_OWNER    0x0001u

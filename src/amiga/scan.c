@@ -52,6 +52,7 @@
 #include <proto/exec.h>
 
 #include "amipath.h"
+#include "listsort.h"
 #include "scan.h"
 
 /* Heap-allocated per directory level (not stack-local): a recursive
@@ -238,68 +239,103 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
     return visitor->on_entry(visitor->user, &entry);
 }
 
-static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t path_len, LONG type,
-                     const amisnap_scan_visitor *visitor, const amisnap_exclude_list *exclude,
-                     amisnap_scan_caps *caps, amisnap_scan_result *result)
+/* One ExAll() buffer. A directory's buffers are all kept until it is
+ * done: ExAll() returns entries in no useful order, and the ExAllData in
+ * them are sorted in place. */
+typedef struct scan_buffer {
+    struct scan_buffer *next;
+    ULONG data[(SCAN_BUFFER_SIZE - sizeof(struct scan_buffer *)) / sizeof(ULONG)];
+} scan_buffer;
+
+static int ead_name_cmp(const void *a, const void *b)
+{
+    const char *na = (const char *)((const struct ExAllData *)a)->ed_Name;
+    const char *nb = (const char *)((const struct ExAllData *)b)->ed_Name;
+
+    return amisnap_path_cmp((const uint8_t *)na, strlen(na), (const uint8_t *)nb, strlen(nb));
+}
+
+/* Reads the whole of `lock` into *buffers (freed by the caller, also after
+ * a failure) and sets *head to its entries, unsorted. *type drops from
+ * ED_OWNER to ED_COMMENT if owners aren't supported. */
+static int read_dir(BPTR lock, LONG *type, scan_buffer **buffers, struct ExAllData **head)
 {
     struct ExAllControl *eac;
-    struct ExAllData *buffer;
+    struct ExAllData **tail = head;
+    LONG more = 0;
     int rc = AMISNAP_OK;
-    LONG more;
 
+    *head = NULL;
     eac = (struct ExAllControl *)AllocDosObject(DOS_EXALLCONTROL, NULL);
     if (!eac)
         return AMISNAP_ERR_NOMEM;
-
-    buffer = (struct ExAllData *)AllocMem(SCAN_BUFFER_SIZE, MEMF_ANY);
-    if (!buffer) {
-        FreeDosObject(DOS_EXALLCONTROL, eac);
-        return AMISNAP_ERR_NOMEM;
-    }
-
     eac->eac_MatchString = NULL;
     eac->eac_MatchFunc = NULL;
     eac->eac_LastKey = 0;
 
-    more = ExAll(lock, buffer, SCAN_BUFFER_SIZE, type, eac);
-    if (!more && IoErr() == ERROR_BAD_NUMBER && type == ED_OWNER) {
-        /* exall.h's own documented contract: a V37 dos.library or
-         * filesystem rejects ED_OWNER outright -- retry the whole
-         * call with ED_COMMENT rather than treating this as a
-         * per-entry failure. */
-        type = ED_COMMENT;
-        eac->eac_LastKey = 0;
-        more = ExAll(lock, buffer, SCAN_BUFFER_SIZE, type, eac);
-    }
-    if (type == ED_OWNER)
-        caps->owner_supported = 1;
+    do {
+        scan_buffer *b = (scan_buffer *)AllocMem(sizeof(*b), MEMF_ANY);
+        struct ExAllData *ead;
 
-    for (;;) {
+        if (!b) {
+            rc = AMISNAP_ERR_NOMEM;
+            break;
+        }
+        b->next = *buffers;
+        *buffers = b;
+        ead = (struct ExAllData *)b->data;
+
+        more = ExAll(lock, ead, sizeof(b->data), *type, eac);
+        if (!more && IoErr() == ERROR_BAD_NUMBER && *type == ED_OWNER) {
+            /* exall.h's own documented contract: a V37 dos.library or
+             * filesystem rejects ED_OWNER outright -- retry the whole
+             * call with ED_COMMENT rather than treating this as a
+             * per-entry failure. */
+            *type = ED_COMMENT;
+            eac->eac_LastKey = 0;
+            more = ExAll(lock, ead, sizeof(b->data), *type, eac);
+        }
         if (!more && IoErr() != ERROR_NO_MORE_ENTRIES) {
             rc = AMISNAP_ERR_IO;
             break;
         }
-
         if (eac->eac_Entries > 0) {
-            struct ExAllData *ead = buffer;
-            do {
-                rc = process_entry(root_path, ead, type, path_buf, path_len, visitor, exclude, caps,
-                                    result);
-                if (rc != AMISNAP_OK)
-                    goto done;
-                ead = ead->ed_Next;
-            } while (ead);
+            *tail = ead;
+            while (ead->ed_Next) ead = ead->ed_Next;
+            tail = &ead->ed_Next;
         }
+    } while (more);
 
-        if (!more)
-            break;
-
-        more = ExAll(lock, buffer, SCAN_BUFFER_SIZE, type, eac);
-    }
-
-done:
-    FreeMem(buffer, SCAN_BUFFER_SIZE);
+    /* Out of memory partway: "if non-zero is returned, you MUST call
+     * ExAll again until it returns FALSE" (ExAllEnd() is V39). */
+    while (more && *buffers)
+        more = ExAll(lock, (struct ExAllData *)(*buffers)->data, sizeof((*buffers)->data), *type, eac);
     FreeDosObject(DOS_EXALLCONTROL, eac);
+    return rc;
+}
+
+static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t path_len, LONG type,
+                     const amisnap_scan_visitor *visitor, const amisnap_exclude_list *exclude,
+                     amisnap_scan_caps *caps, amisnap_scan_result *result)
+{
+    scan_buffer *buffers = NULL;
+    struct ExAllData *ead;
+    int rc;
+
+    rc = read_dir(lock, &type, &buffers, &ead);
+    if (type == ED_OWNER)
+        caps->owner_supported = 1;
+
+    if (rc == AMISNAP_OK)
+        ead = (struct ExAllData *)amisnap_list_sort(ead, ead_name_cmp);
+    for (; rc == AMISNAP_OK && ead; ead = ead->ed_Next)
+        rc = process_entry(root_path, ead, type, path_buf, path_len, visitor, exclude, caps, result);
+
+    while (buffers) {
+        scan_buffer *next = buffers->next;
+        FreeMem(buffers, sizeof(*buffers));
+        buffers = next;
+    }
     return rc;
 }
 

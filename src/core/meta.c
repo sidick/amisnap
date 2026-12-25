@@ -184,3 +184,17 @@ int amisnap_meta_decode_entry(const uint8_t *value, size_t valuelen,
 
     return AMISNAP_OK;
 }
+
+int amisnap_path_cmp(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen)
+{
+    size_t i, n = alen < blen ? alen : blen;
+
+    for (i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            if (a[i] == '/') return -1;
+            if (b[i] == '/') return 1;
+            return a[i] < b[i] ? -1 : 1;
+        }
+    }
+    return (alen > blen) - (alen < blen);
+}

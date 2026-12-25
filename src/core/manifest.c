@@ -14,6 +14,7 @@
 #define TAG_HOSTNAME   0x0021u
 #define TAG_TOOLVER    0x0022u
 #define TAG_SNAP_COMMENT 0x0023u
+#define TAG_ORDER 0x0024u
 
 #define TAG_VOL_ROOT    0x8030u
 #define TAG_VOL_NAME    0x0031u
@@ -66,6 +67,10 @@ static int encode_snap_body(amisnap_buf *body, const amisnap_snap_meta *snap)
     }
     if (snap->has_comment) {
         rc = amisnap_buf_field_string(body, TAG_SNAP_COMMENT, snap->comment, snap->comment_len);
+        if (rc != AMISNAP_OK) return rc;
+    }
+    if (snap->order != AMISNAP_ORDER_NONE) {
+        rc = amisnap_buf_field(body, TAG_ORDER, &snap->order, 1);
         if (rc != AMISNAP_OK) return rc;
     }
     return AMISNAP_OK;
@@ -229,6 +234,10 @@ static int decode_snap(const uint8_t *value, size_t valuelen, amisnap_snap_meta 
             rc = amisnap_decode_string(fval, flen, &out->comment, &out->comment_len);
             if (rc != AMISNAP_OK) return rc;
             out->has_comment = 1;
+            break;
+        case TAG_ORDER:
+            if (flen != 1) return AMISNAP_ERR_MALFORMED;
+            out->order = fval[0];
             break;
         default:
             if (tag & AMISNAP_TAG_CRITICAL) return AMISNAP_ERR_CRITICAL_TAG;

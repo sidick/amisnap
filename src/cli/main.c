@@ -1328,6 +1328,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     snap.created_days = (uint32_t)now.ds_Days;
     snap.created_mins = (uint32_t)now.ds_Minute;
     snap.created_ticks = (uint32_t)now.ds_Tick;
+    snap.order = AMISNAP_ORDER_TREE; /* scan.c sorts each directory */
     if (comment) {
         snap.has_comment = 1;
         snap.comment = (const uint8_t *)comment;

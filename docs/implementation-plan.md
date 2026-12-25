@@ -300,6 +300,15 @@ What "investigate" means before committing effort here:
   "verified" means for vendored/hand-written crypto-adjacent code) for
   what might turn out to be a case that's rarely CPU-bound anyway.
 
+### Sorted manifests (2026-12-25)
+
+First part of #34 (`docs/format-proposal.md`, stage 2). `scan.c` reads
+each directory whole, sorts it and declares REC_SNAP's ORDER; the index
+sorts by the same `amisnap_path_cmp()`. Exact bytes, no case folding.
+Costs the listing of every directory on the current path in memory. The
+sort is a bottom-up merge sort (`listsort.c`), so no recursion. Next:
+stream both manifests and drop the index.
+
 ### Host-CI m68k runner: migrated from vamos to volamos (2026-10-30)
 
 `tests/volamos/stackswap_test.c` (formerly `tests/vamos/`) now runs

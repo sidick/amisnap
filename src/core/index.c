@@ -39,27 +39,18 @@ static int on_entry_cb(void *user, const amisnap_entry_meta *entry)
     return 0;
 }
 
-static int path_cmp(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen)
-{
-    size_t minlen = alen < blen ? alen : blen;
-    int c = minlen ? memcmp(a, b, minlen) : 0;
-    if (c != 0) return c;
-    if (alen < blen) return -1;
-    if (alen > blen) return 1;
-    return 0;
-}
-
 static int entry_path_cmp_qsort(const void *a, const void *b)
 {
     const amisnap_entry_meta *ea = (const amisnap_entry_meta *)a;
     const amisnap_entry_meta *eb = (const amisnap_entry_meta *)b;
-    return path_cmp(ea->path, ea->path_len, eb->path, eb->path_len);
+    return amisnap_path_cmp(ea->path, ea->path_len, eb->path, eb->path_len);
 }
 
 int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisnap_index *out)
 {
     build_ctx bc;
     amisnap_manifest_visitor v;
+    size_t i;
     int rc;
 
     memset(out, 0, sizeof(*out));
@@ -75,12 +66,14 @@ int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisn
     rc = amisnap_manifest_decode(out->raw.data, out->raw.len, &v);
     if (rc != AMISNAP_OK) { amisnap_index_free(out); return rc; }
 
-    /* Sorted by path so amisnap_index_lookup() can binary-search --
-     * see that function's own comment for why this replaced a linear
-     * scan (a real, measured problem, not a preemptive optimisation).
-     * Every entry moves as a whole struct (its .content pointer moves
-     * with it), so this doesn't disturb ownership at all. */
-    qsort(out->entries, out->count, sizeof(*out->entries), entry_path_cmp_qsort);
+    /* amisnap_index_lookup() needs path order. A manifest that declares
+     * ORDER has it already; sorting that again is slow and is quicksort's
+     * worst case. Checked, not taken on trust. */
+    for (i = 1; i < out->count; i++)
+        if (entry_path_cmp_qsort(&out->entries[i - 1], &out->entries[i]) > 0)
+            break;
+    if (i < out->count)
+        qsort(out->entries, out->count, sizeof(*out->entries), entry_path_cmp_qsort);
 
     return AMISNAP_OK;
 }
@@ -168,7 +161,7 @@ const amisnap_entry_meta *amisnap_index_lookup(const amisnap_index *idx,
      * (O(n^2) beats a real 10k-file --benchmark-until gate). */
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        int c = path_cmp(idx->entries[mid].path, idx->entries[mid].path_len, path, path_len);
+        int c = amisnap_path_cmp(idx->entries[mid].path, idx->entries[mid].path_len, path, path_len);
         if (c == 0) return &idx->entries[mid];
         if (c < 0) lo = mid + 1;
         else hi = mid;
@@ -187,25 +180,17 @@ size_t amisnap_index_subtree(const amisnap_index *idx, const uint8_t *dir, size_
 {
     size_t lo = 0, hi = idx->count, n = 0;
 
-    /* First entry whose path sorts after "<dir>/". Comparing against
-     * dir plus a separator matters: "Sub.info" sorts between "Sub" and
-     * "Sub/x". */
+    /* The first entry after `dir` itself: everything under it comes next. */
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         const amisnap_entry_meta *e = &idx->entries[mid];
-        size_t m = e->path_len < dir_len ? e->path_len : dir_len;
-        int c = m ? memcmp(e->path, dir, m) : 0;
 
-        if (c == 0) {
-            if (e->path_len <= dir_len) c = -1;
-            else if (dir_len == 0) c = 1;
-            else c = e->path[dir_len] < '/' ? -1 : 1;
-        }
-        if (c < 0) lo = mid + 1;
+        if (amisnap_path_cmp(e->path, e->path_len, dir, dir_len) <= 0) lo = mid + 1;
         else hi = mid;
     }
     *first = lo;
-    while (lo + n < idx->count && is_below(&idx->entries[lo + n], dir, dir_len)) n++;
+    while (lo + n < idx->count && is_below(&idx->entries[lo + n], dir, dir_len))
+        n++;
     return n;
 }
 

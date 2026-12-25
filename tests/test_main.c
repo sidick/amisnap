@@ -30,6 +30,7 @@ void run_repo_header_tests(void);
 void run_repo_encrypted_tests(void);
 void run_prune_encrypted_tests(void);
 void run_manifest_nonce_tests(void);
+void run_listsort_tests(void);
 void run_sigv4_tests(void);
 void run_s3_tests(void);
 void run_amipath_tests(void);
@@ -66,6 +67,7 @@ int main(void)
     run_repo_encrypted_tests();
     run_prune_encrypted_tests();
     run_manifest_nonce_tests();
+    run_listsort_tests();
     run_sigv4_tests();
     run_s3_tests();
     run_amipath_tests();

@@ -103,6 +103,8 @@ TAG_CREATED = 0x8020
 TAG_HOSTNAME = 0x0021
 TAG_TOOLVER = 0x0022
 TAG_SNAP_COMMENT = 0x0023
+TAG_ORDER = 0x0024
+ORDER_TREE = 1
 
 # REC_VOLUME fields
 TAG_VOL_ROOT = 0x8030
@@ -483,6 +485,8 @@ def decode_snap(value):
             out["toolver"] = decode_string(v)
         elif tag == TAG_SNAP_COMMENT:
             out["comment"] = decode_string(v)
+        elif tag == TAG_ORDER:
+            out["order"] = decode_u8(v)
     if "created" not in out:
         raise FormatError("REC_SNAP missing required CREATED field")
     return out
@@ -574,6 +578,11 @@ def decode_end(value):
     return out
 
 
+def path_sort_key(path):
+    """Unsigned bytes, except that '/' ranks below every other byte."""
+    return [-1 if c == 0x2F else c for c in path]
+
+
 class Manifest:
     """A fully-parsed, END_HASH-verified manifest: one snap record, an
     ordered list of (volume, [entries under it]) groups matching
@@ -589,6 +598,13 @@ class Manifest:
         for _vol, entries in self.volumes:
             for e in entries:
                 yield e
+
+    def order_violations(self):
+        """Pairs of neighbouring paths not in format.md's "Entry order"."""
+        for _vol, entries in self.volumes:
+            for a, b in zip(entries, entries[1:]):
+                if path_sort_key(a["path"]) > path_sort_key(b["path"]):
+                    yield a["path"], b["path"]
 
 
 def parse_manifest(buf):
@@ -982,6 +998,9 @@ def cmd_verify(args):
                 except FormatError as e:
                     corrupt += 1
                     print("CORRUPT: %s: %s" % (key, e))
+
+    if mf.snap.get("order") == ORDER_TREE and next(mf.order_violations(), None):
+        print("NOTE: entries are not in the order this snapshot declares (harmless here)")
 
     mode = "FULL" if args.full else "structural"
     print("Verify %s (%s): %d objects checked, %d missing, %d corrupt"

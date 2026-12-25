@@ -90,4 +90,9 @@ int amisnap_meta_decode_entry(const uint8_t *value, size_t valuelen,
                                amisnap_entry_meta *out,
                                amisnap_content_ref *content_storage, size_t content_cap);
 
+/* The order of entries in a manifest (docs/format.md "Entry order"): by
+ * unsigned bytes, except that '/' ranks below every other byte, so each
+ * directory is followed at once by everything under it. */
+int amisnap_path_cmp(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen);
+
 #endif /* AMISNAP_META_H */

@@ -214,6 +214,8 @@ EOF
     extract="$work/extracted"
     rm -rf "$extract"; mkdir -p "$extract"
     "$XDFTOOL" "$work/Restored.adf" unpack "$extract" >/dev/null
+    "$XDFTOOL" "$work/Repo.adf" unpack "$extract" >/dev/null
+    python3 "$ROOT/tests/cross/check_order.py" "$extract/Repo" 2 || fail=1
 
     if [ -f "$extract/Restored/root.txt" ]; then
         if ! grep -q "^root file content$" "$extract/Restored/root.txt"; then

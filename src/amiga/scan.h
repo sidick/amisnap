@@ -91,7 +91,8 @@ typedef struct {
 /* Scans the tree rooted at `root_path` (a real AmigaDOS path, e.g.
  * "Work:" or "Work:Projects"), calling visitor->on_entry once for the
  * root itself (E_PATH = "", format.md's own convention) and then
- * depth-first, directories-before-their-contents, for everything
+ * depth-first in amisnap_path_cmp() order (each directory sorted by name,
+ * directories before their contents) for everything
  * under it -- matching the order a manifest needs (implementation-
  * plan.md: this is why restore relies on manifest order rather than
  * re-deriving it, and scan.c produces entries in that same order from

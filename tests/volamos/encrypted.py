@@ -17,6 +17,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 READER = os.path.join(ROOT, "tools", "amisnap_reader.py")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import amisnap_reader  # noqa: E402
 
 FILES = {
     "root.txt": b"root file\n",
@@ -27,6 +29,10 @@ FILES = {
     "Sub-2/other.txt": b"other\n",
     "Zed": b"zed\n",
 }
+
+# format.md "Entry order"
+ORDER = ["", "Sub", "Sub/Deep", "Sub/Deep/deeper.txt", "Sub/empty", "Sub/nested.txt",
+         "Sub-2", "Sub-2/other.txt", "Sub.info", "Zed", "root.txt"]
 
 
 def run(argv, passphrase, limit=120):
@@ -102,6 +108,15 @@ def main():
         if not same:
             failed.append(name)
             print("FAIL: %s was not restored" % name)
+
+    amisnap_reader.getpass.getpass = lambda prompt: good.decode()
+    keys = amisnap_reader.open_repo_key(amisnap_reader.read_repo_header(repo))
+    snapid = amisnap_reader.resolve_snapid(repo, None)
+    mf = amisnap_reader.load_manifest(repo, snapid, keys)
+    paths = [e["path"].decode() for e in mf.all_entries()]
+    if mf.snap.get("order") != amisnap_reader.ORDER_TREE or paths != ORDER:
+        failed.append("order")
+        print("FAIL: order %r, entries %r" % (mf.snap.get("order"), paths))
 
     for folder, _, names in os.walk(repo):
         for name in names:
