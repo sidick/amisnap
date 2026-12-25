@@ -538,6 +538,7 @@ static int verify_on_entry(void *user, const amisnap_entry_meta *entry)
                 shorten_object_key(key);
                 exists = amisnap_backend_exists(vc->repo, key);
             }
+            if (exists == AMISNAP_ERR_ABORTED) return exists;
             if (exists <= 0) vc->result->objects_missing++;
             continue;
         }
@@ -547,6 +548,7 @@ static int verify_on_entry(void *user, const amisnap_entry_meta *entry)
             int rc = amisnap_repo_fetch_object(vc->repo, vc->subkeys, vc->objcomp,
                                                &entry->content[i], &plain);
 
+            if (rc == AMISNAP_ERR_ABORTED) return rc;
             if (rc == AMISNAP_ERR_NOT_FOUND) {
                 vc->result->objects_missing++;
                 continue;
@@ -566,7 +568,7 @@ static int verify_on_entry(void *user, const amisnap_entry_meta *entry)
             amisnap_buf_free(&plain);
         }
     }
-    return 0; /* verify deliberately never aborts early -- see amisnap_verify_manifest's doc comment */
+    return 0; /* a fault never ends it early -- see amisnap_verify_manifest's doc comment */
 }
 
 int amisnap_verify_manifest(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,

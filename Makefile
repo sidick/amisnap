@@ -131,11 +131,11 @@ encrypted-volamos-test: m68k
 CROSS_GEN_SRC := tests/cross/gen_sample_repo.c
 CROSS_GEN_BIN := $(BUILD)/gen_sample_repo
 
-$(CROSS_GEN_BIN): $(CROSS_GEN_SRC) src/core/backend_dir.c src/core/repo.c src/core/repo_manifest.c src/core/repo_crypto.c \
+$(CROSS_GEN_BIN): $(CROSS_GEN_SRC) src/core/backend.c src/core/backend_dir.c src/core/repo.c src/core/repo_manifest.c src/core/repo_crypto.c \
 	src/core/repo_header.c src/core/pbkdf2.c src/core/hmac_sha256.c src/core/sha256.c \
 	src/core/manifest.c src/core/exclude.c src/core/meta.c src/core/tlv.c src/core/blake2s.c src/core/chacha20.c \
 	src/core/xxhash32.c src/core/compress.c src/core/lz4.c src/core/miniz.c $(CORE_HDRS) | $(BUILD)/.dir
-	$(CC) $(CFLAGS) $(CORE_INC) $(CROSS_GEN_SRC) src/core/backend_dir.c src/core/repo.c \
+	$(CC) $(CFLAGS) $(CORE_INC) $(CROSS_GEN_SRC) src/core/backend.c src/core/backend_dir.c src/core/repo.c \
 		src/core/repo_manifest.c src/core/repo_crypto.c src/core/repo_header.c src/core/pbkdf2.c src/core/hmac_sha256.c \
 		src/core/sha256.c src/core/manifest.c src/core/exclude.c src/core/meta.c src/core/tlv.c src/core/blake2s.c \
 		src/core/chacha20.c src/core/xxhash32.c src/core/compress.c src/core/lz4.c src/core/miniz.c -o $@
@@ -213,10 +213,15 @@ $(COPPERLINE_FIXTURE_DIR)/links: tests/copperline/fixture/links.c | $(BUILD)/.di
 	@mkdir -p $(COPPERLINE_FIXTURE_DIR)
 	$(M68K_CC) $(M68K_CFLAGS) $< -o $@
 
+$(COPPERLINE_FIXTURE_DIR)/interrupt: tests/copperline/fixture/interrupt.c | $(BUILD)/.dir
+	@mkdir -p $(COPPERLINE_FIXTURE_DIR)
+	$(M68K_CC) $(M68K_CFLAGS) $< -o $@
+
 copperline-fixtures: $(COPPERLINE_FIXTURE_DIR)/stage $(COPPERLINE_FIXTURE_DIR)/readback \
 	$(COPPERLINE_FIXTURE_DIR)/bulkstage $(COPPERLINE_FIXTURE_DIR)/timeit $(COPPERLINE_FIXTURE_DIR)/modify \
 	$(COPPERLINE_FIXTURE_DIR)/checkuaem $(COPPERLINE_FIXTURE_DIR)/bigfile $(COPPERLINE_FIXTURE_DIR)/trouble \
-	$(COPPERLINE_FIXTURE_DIR)/shorten $(COPPERLINE_FIXTURE_DIR)/links
+	$(COPPERLINE_FIXTURE_DIR)/shorten $(COPPERLINE_FIXTURE_DIR)/links \
+	$(COPPERLINE_FIXTURE_DIR)/interrupt
 
 # Copperline on-target harness (docs/proposal.md "Toolchain and testing",
 # implementation-plan.md Phase 1 item 8): boots a minimal A1200/68020 from

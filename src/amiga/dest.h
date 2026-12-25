@@ -14,6 +14,10 @@ BPTR amisnap_quiet_lock(const char *path);
  * AllocDosObject(). */
 void amisnap_dest_look(const char *path, struct FileInfoBlock *fib, amisnap_plan_old *old);
 
+/* Is what `path` leads to really there, under that name? Not if it is a link:
+ * locking one gives what it points to. */
+int amisnap_dest_is_itself(const char *path);
+
 typedef enum {
     AMISNAP_SPACE_UNKNOWN, /* the volume gives no usable numbers */
     AMISNAP_SPACE_KNOWN,

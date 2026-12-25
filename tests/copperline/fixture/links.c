@@ -9,6 +9,9 @@
  *                            does nothing if that isn't an OFS or FFS disk
  * `links SPOIL <root> EDIT`   changes one thing about each of several files
  * `links SPOIL <root> EXTRA`  adds to a restored copy what isn't in the snapshot
+ * `links SPOIL <root> REPO`, `LINK`, `JOURNAL`  another repository, a link in
+ *                            a drawer's place, a broken journal; UN... undoes
+ * `links SPOIL <root> SWAP`  a link where there was a file, to that file
  * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
  *
  * Never shipped -- same convention as this repo's own stage.c.
@@ -152,6 +155,35 @@ static void extra(const char *root)
     sprintf(a, "%s/outsidedir/x", root); put(a, "mine");
 }
 
+static void special(const char *root, const char *what)
+{
+    char a[200], b[240];
+    int undo = strncmp(what, "UN", 2) == 0;
+
+    if (strcmp(what, "LINK") == 0) {
+        sprintf(a, "%s/E/hard", root); DeleteFile((STRPTR)a);
+        sprintf(a, "%s/E/up", root); DeleteFile((STRPTR)a);
+        sprintf(a, "%s/E", root); DeleteFile((STRPTR)a);
+        soft(a, "D");
+        return;
+    }
+    if (strcmp(what, "SWAP") == 0) { /* x becomes a link to the same thing */
+        sprintf(a, "%s/x", root);
+        sprintf(b, "%s/zx", root);
+        if (Rename((STRPTR)a, (STRPTR)b)) soft(a, b);
+        return;
+    }
+    if (strstr(what, "REPO")) {
+        sprintf(a, "%s/snapshots", root);
+        sprintf(b, "%s/0123456789abcdef.mf", a);
+    } else {
+        sprintf(a, "%s/amisnap-restore.tmp", root);
+        sprintf(b, "%s/journal", a);
+    }
+    if (undo) { DeleteFile((STRPTR)b); DeleteFile((STRPTR)a); }
+    else { drawer(a); put(b, "AmiSnap unfinished restore 2\n"); }
+}
+
 static LONG free_blocks(void)
 {
     struct InfoData *id = AllocVec(sizeof(*id), MEMF_PUBLIC | MEMF_CLEAR);
@@ -243,6 +275,8 @@ int main(int argc, char **argv)
     else if (argc == 4 && strcmp(argv[3], "BLOCK") == 0) block(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "EDIT") == 0) edit(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "EXTRA") == 0) extra(argv[2]);
+    else if (argc == 4 && (strstr(argv[3], "REPO") || strcmp(argv[3], "LINK") == 0 || strcmp(argv[3], "SWAP") == 0 ||
+                           (strstr(argv[3], "JOURNAL")))) special(argv[2], argv[3]);
     else if (argc == 4 && strcmp(argv[3], "FILL") == 0) { unfill(); if (atol(argv[2]) > 0) fill(atol(argv[2])); }
     else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
         show(log, argv[2], "");

@@ -10,7 +10,7 @@ quotes). The full template, verbatim from the binary itself:
 ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
 TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
-FORCE/S,AGAINST/K,DELETE/S
+FORCE/S,AGAINST/K,DELETE/S,RESUME/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `COMPARE`, `LIST`, `VERIFY`,
@@ -40,6 +40,10 @@ etc.:
 | 5 (`RETURN_WARN`) | Completed, but something was degraded or skipped -- reported in the summary line, not fatal. E.g. some files failed to read, some links were skipped, some objects were missing on verify. For `COMPARE`: something is different. |
 | 10 (`RETURN_ERROR`) | A usage/argument problem -- e.g. a required keyword missing, or `PRUNE` given both `SNAPID=` and `KEEP_LAST=`. |
 | 20 (`RETURN_FAIL`) | The operation could not run at all -- repository unreachable, out of memory, a corrupt/missing manifest, a wrong passphrase. |
+
+Ctrl-C stops any action. It says `***Break`, and the return code is at
+least 10. A `SNAPSHOT` that is stopped leaves no snapshot; the next one makes
+use of what was already stored.
 
 ## SNAPSHOT
 
@@ -119,6 +123,7 @@ hard links, so there each is saved as a file.
 ```
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> [SNAPID=<id>]
                        [SUBTREE=<path>] [DRYRUN] [FORCE] [DELETE]
+AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> RESUME [DRYRUN]
 ```
 
 Restores content and metadata from a snapshot into `DEST=`. Without
@@ -193,6 +198,26 @@ AmiSnap ACTION=RESTORE REPO=Backup:MyRepo DEST=Work: DELETE DRYRUN
   AmiSnap has only done since `DELETE` exists.
 - Files protected from deletion are deleted too. One that is in use stays,
   and is named in the log. So put `LOG=` outside `DEST=`.
+
+**A restore that is cut off**, by Ctrl-C, a full disk or a power failure,
+leaves `DEST=` partly restored. `RESTORE` keeps a note of what it is doing
+in `DEST=`, in the drawer `amisnap-restore.tmp`, until it is done. To finish
+the job:
+
+```
+AmiSnap ACTION=RESTORE REPO=Backup:MyRepo DEST=Work: RESUME
+```
+
+- `RESUME` takes the snapshot, `SUBTREE=` and `DELETE` from the note.
+  Giving the same `RESTORE` again does the same.
+- Files that are there already, with the right contents, aren't fetched or
+  written again. Each is read to make sure.
+- A different `RESTORE` into the same place is refused, as it would leave a
+  mixture. `FORCE` does it anyway.
+- There is no undo: files that were replaced are gone.
+- A `SNAPSHOT` of a place with an unfinished restore warns, and leaves
+  `amisnap-restore.tmp` out.
+- This doesn't work if `DEST=` is a URL: run the whole `RESTORE` again.
 
 **Links** are made last, and replace a file of the same name:
 

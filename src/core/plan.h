@@ -44,7 +44,11 @@ typedef struct {
     size_t dirs, files, links;
     size_t new_files, changed_files, same_files, new_dirs, blocked, names_cut;
     uint64_t bytes;
+    int skip_same; /* set after init: what looks the same may not be written */
 } amisnap_plan;
+
+/* AMISNAP_DIFF_* between a file or directory and what is there now. */
+unsigned amisnap_plan_diff(const amisnap_entry_meta *entry, const amisnap_plan_old *old);
 
 /* `block_size`: data bytes in a block of an OFS or FFS volume, whose use of
  * blocks is known exactly: tried on Kickstart 3.1, a file takes its data

@@ -42,6 +42,32 @@ void amisnap_dest_look(const char *path, struct FileInfoBlock *fib, amisnap_plan
 }
 
 /* A lock on `path`, or on the nearest thing above it that is there. */
+int amisnap_dest_is_itself(const char *path)
+{
+    const char *name = (const char *)FilePart((STRPTR)path);
+    size_t dir_len = (size_t)((const char *)PathPart((STRPTR)path) - path);
+    struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    char *dir = (char *)malloc(dir_len + 1);
+    BPTR lock = 0, in = 0, parent = 0;
+    int same = 0;
+
+    if (fib && dir) {
+        memcpy(dir, path, dir_len);
+        dir[dir_len] = '\0';
+        lock = amisnap_quiet_lock(path);
+        in = amisnap_quiet_lock(dir);
+        if (lock) parent = ParentDir(lock);
+        same = in && parent && SameLock(in, parent) == LOCK_SAME && Examine(lock, fib) &&
+               strcasecmp((const char *)fib->fib_FileName, name) == 0;
+    }
+    if (parent) UnLock(parent);
+    if (in) UnLock(in);
+    if (lock) UnLock(lock);
+    free(dir);
+    if (fib) FreeDosObject(DOS_FIB, fib);
+    return same;
+}
+
 static BPTR lock_nearest(const char *path)
 {
     size_t len = strlen(path);

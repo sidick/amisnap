@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 COPPERLINE=${COPPERLINE:-copperline}
 XDFTOOL=${XDFTOOL:-xdftool}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-600}
+BENCH=${BENCH:-900}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
@@ -79,6 +79,7 @@ cp "$MODIFY_BIN" "$HERE/boot/C/modify"
 cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
 cp "$SHORTEN_BIN" "$HERE/boot/C/shorten"
 cp "$LINKS_BIN" "$HERE/boot/C/links"
+cp "$ROOT/build/copperline-fixtures/interrupt" "$HERE/boot/C/interrupt"
 
 FFS_WORK="$HERE/ffs"
 rm -rf "$FFS_WORK"
@@ -249,6 +250,39 @@ EOF
         echo "FAIL: RESTORE DELETE left what isn't in the snapshot"
         fail=1
     fi
+    # Ctrl-C while deleting and while writing; RESUME finishes both.
+    check_log delete-break.log "^AmiSnap: .* is now partly restored"
+    check_log delete-break.log "^\*\*\*Break"
+    check_log resume-other.log "was not finished: RESUME finishes it$"
+    check_log resume-wrong.log "^AmiSnap: that is not the RESTORE to finish: "
+    check_log resume-delete.log "^Finishing the RESTORE of 0000ffff00000002 "
+    check_log resume-delete.log ", not deleted: 0$"
+    check_log resume-delete-show.log "^/D/ date=1001$"
+    check_log resume-delete-show.log "^/Skip/x type"
+    check_log delete-repo2.log "^AmiSnap: there is a repository in "
+    check_log break.log "^AmiSnap: .* is now partly restored"
+    check_log break-show.log "^/amisnap-restore.tmp type=2"
+    check_log resume-dry.log "^Nothing was written (DRYRUN)"
+    check_log resume.log "^Already there: 1 files$"
+    check_log resume-show.log "^/D/ date=1001$"
+    check_log resume-compare.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log resume-none.log "^There is no unfinished RESTORE in "
+    check_log resume-bad.log "journal can't be read (error -3). Nothing was written"
+    check_log snapshot-unfinished.log "^Warning: a RESTORE into SOURCE was not finished"
+    # Nor does it leave the repository locked, or make a snapshot.
+    check_log break-snapshot.log "^\*\*\*Break"
+    check_log break-verify.log "^\*\*\*Break"
+    if grep -hE "^/(amisnap-restore.tmp|zz|zx|E/soft2) " "$HERE/results/resume-show.log" "$HERE/results/resume-delete-show.log"; then
+        echo "FAIL: RESUME left something behind"
+        fail=1
+    fi
+    check_log delete-open.log "^Not deleted: zz (object is in use)$"
+    check_log delete-open.log "^Deleted: 5, not deleted: 1$"
+    # A link to the same contents is not the file.
+    check_log resume-delete.log "^Already there: 3 files$"
+    check_log resume-delete-show.log "^/x type=-3 "
+    check_log delete-link.log "^Blocked: E -- a link has that name$"
+    check_log delete-link.log "^AmiSnap: nothing was written$"
     # COMPARE: nothing right after SNAPSHOT and RESTORE, then what `links EDIT` did.
     check_log compare-same.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
     check_log compare-restored.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "

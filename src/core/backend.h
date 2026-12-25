@@ -114,25 +114,38 @@ struct amisnap_backend {
     const char *staging;
 };
 
+/* If set and it returns nonzero, whatever moves data or asks for something
+ * returns AMISNAP_ERR_ABORTED instead: how Ctrl-C stops a command, wherever
+ * it is. It must keep saying so once it has. Removing, finishing and
+ * discarding still work, to clean up. */
+extern int (*amisnap_backend_break)(void *user);
+
+#define AMISNAP_BACKEND_POLL() \
+    do { if (amisnap_backend_break && amisnap_backend_break(NULL)) return AMISNAP_ERR_ABORTED; } while (0)
+
 static inline int amisnap_backend_put(amisnap_backend *be, const char *key,
                                        const void *data, size_t len)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->put(be, key, data, len);
 }
 
 static inline int amisnap_backend_get(amisnap_backend *be, const char *key, amisnap_buf *out)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->get(be, key, out);
 }
 
 static inline int amisnap_backend_exists(amisnap_backend *be, const char *key)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->exists(be, key);
 }
 
 static inline int amisnap_backend_list(amisnap_backend *be, const char *prefix,
                                         void (*cb)(void *user, const char *name), void *user)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->list(be, prefix, cb, user);
 }
 
@@ -143,6 +156,7 @@ static inline int amisnap_backend_remove(amisnap_backend *be, const char *key)
 
 static inline int amisnap_backend_mkcol(amisnap_backend *be, const char *key)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->mkcol(be, key);
 }
 
@@ -154,12 +168,14 @@ static inline void amisnap_backend_close(amisnap_backend *be)
 
 static inline int amisnap_backend_put_begin(amisnap_backend *be, const char *key, void **handle_out)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->put_begin(be, key, handle_out);
 }
 
 static inline int amisnap_backend_put_append(amisnap_backend *be, void *handle,
                                               const void *data, size_t len)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->put_append(be, handle, data, len);
 }
 
@@ -175,12 +191,14 @@ static inline void amisnap_backend_put_abort(amisnap_backend *be, void *handle)
 
 static inline int amisnap_backend_get_begin(amisnap_backend *be, const char *key, void **handle_out)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->get_begin(be, key, handle_out);
 }
 
 static inline int amisnap_backend_get_read(amisnap_backend *be, void *handle, void *dst,
                                             size_t want, size_t *got)
 {
+    AMISNAP_BACKEND_POLL();
     return be->ops->get_read(be, handle, dst, want, got);
 }
 

@@ -57,8 +57,9 @@ typedef struct {
     void *user;
 
     /* Optional: called when the file `entry` could not be written. If one
-     * of that name is protected from deletion, takes that away and returns
-     * nonzero: the file is then tried once more. */
+     * of that name is protected from deletion, takes that away, and if a
+     * link has that name, deletes it. Returns nonzero if it did either:
+     * the file is then tried once more. */
     int (*unprotect)(void *user, const amisnap_entry_meta *entry);
 
     /* Optional: makes the soft or hard link `entry`, whose E_LINK has been
@@ -71,6 +72,16 @@ typedef struct {
      * link yet, and no directory has its metadata. Returns AMISNAP_OK, or an
      * error that ends the restore. */
     int (*before_links)(void *user);
+
+    /* Optional: does `dest` have the file `entry` already, contents and all?
+     * Asked once for each file, before anything is written. If so, only its
+     * metadata is applied. For finishing a restore that was cut off. */
+    int (*is_there)(void *user, const amisnap_entry_meta *entry);
+
+    /* Optional: journal.h's note. In `dest` from before the first file is
+     * written until all is done but the outermost directory's metadata; left
+     * there if the restore fails after it has begun writing. */
+    const amisnap_buf *journal;
 
     /* Optional: polled once per entry in each pass (see below).
      * Returning nonzero aborts the restore immediately with
@@ -88,6 +99,8 @@ typedef struct {
     size_t dirs_created;
     size_t files_written;
     size_t bytes_written;
+    size_t files_there;       /* is_there() said so; not in files_written */
+    int unfinished;           /* the journal was left behind */
     size_t entries_skipped;   /* outside the subtree filter */
     size_t links_made;
     size_t links_skipped;     /* no make_link, or it failed */

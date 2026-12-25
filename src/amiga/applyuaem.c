@@ -25,6 +25,7 @@
 
 #include "amipath.h"
 #include "applyuaem.h"
+#include "backend.h" /* amisnap_backend_break */
 #include "tlv.h" /* AMISNAP_OK / AMISNAP_ERR_* */
 
 #define UAEM_PATH_BUF_LEN 2304 /* matches restore_meta.c's own convention */
@@ -228,6 +229,10 @@ static int walk_dir(const char *dir_path, amisnap_applyuaem_result *result)
         const char *filename = (const char *)fib->fib_FileName;
         size_t namelen = strlen(filename);
 
+        if (amisnap_backend_break && amisnap_backend_break(NULL)) {
+            rc = AMISNAP_ERR_ABORTED;
+            break;
+        }
         if (fib->fib_DirEntryType > 0) {
             if (amisnap_join_amiga_path(dir_path, (const uint8_t *)filename, namelen,
                                          child_path, UAEM_PATH_BUF_LEN) != AMISNAP_OK ||
@@ -238,7 +243,7 @@ static int walk_dir(const char *dir_path, amisnap_applyuaem_result *result)
             apply_one_uaem(dir_path, filename, result);
         }
     }
-    if (IoErr() != ERROR_NO_MORE_ENTRIES) rc = AMISNAP_ERR_IO;
+    if (rc == AMISNAP_OK && IoErr() != ERROR_NO_MORE_ENTRIES) rc = AMISNAP_ERR_IO;
 
     free(child_path);
     FreeDosObject(DOS_FIB, fib);

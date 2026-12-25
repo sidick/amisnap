@@ -37,10 +37,10 @@ AmiSnap ACTION=RESTORE REPO=Repo: DEST=RAM:Dry DRYRUN LOG=Results:plan-ram.log
 links SPOIL Restored:Block BLOCK
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Block LOG=Results:plan-block.log
 links SHOW Restored:Block Results:plan-block-show.log
-links SPOIL 17 FILL
+links SPOIL 20 FILL
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Full LOG=Results:plan-full.log
 links SHOW Restored:Full Results:plan-full-show.log
-links SPOIL 18 FILL
+links SPOIL 21 FILL
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Full LOG=Results:plan-fits.log
 links SHOW Restored:Full Results:plan-fits-show.log
 links SPOIL Restored:Full WIPE
@@ -57,7 +57,37 @@ links SHOW Restored:Del Results:delete-show.log
 AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 LOG=Results:delete-compare.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Repo: DELETE FORCE LOG=Results:delete-repo.log
 AmiSnap ACTION=RESTORE REPO=Repo: SNAPID=0000ffff00000001 DEST=Restored:Del DELETE DRYRUN LOG=Results:delete-other.log
+links SPOIL Restored:Del EXTRA
+interrupt HOLD Restored:Del/zz AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:delete-open.log
+links SPOIL Restored:Del EXTRA
+interrupt D/sub/deep AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:delete-break.log
+links SHOW Restored:Del Results:delete-break-show.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del LOG=Results:resume-other.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del SUBTREE=D RESUME LOG=Results:resume-wrong.log
+links SPOIL Restored:Del SWAP
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del RESUME LOG=Results:resume-delete.log
+links SHOW Restored:Del Results:resume-delete-show.log
+links SPOIL Restored:Del REPO
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:delete-repo2.log
+links SPOIL Restored:Del UNREPO
+links SPOIL Restored:Del LINK
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:delete-link.log
 links SPOIL Restored:Del WIPE
+interrupt exclude AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del LOG=Results:break.log
+links SHOW Restored:Del Results:break-show.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 LOG=Results:break-compare.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del RESUME DRYRUN LOG=Results:resume-dry.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del LOG=Results:resume.log
+links SHOW Restored:Del Results:resume-show.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 FULL LOG=Results:resume-compare.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del RESUME LOG=Results:resume-none.log
+links SPOIL Restored:Del JOURNAL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del FORCE LOG=Results:resume-bad.log
+AmiSnap ACTION=SNAPSHOT SOURCE=Restored:Del REPO=RAM:Unfinished LOG=Results:snapshot-unfinished.log
+links SPOIL Restored:Del UNJOURNAL
+links SPOIL Restored:Del WIPE
+interrupt Links/exclude AmiSnap ACTION=SNAPSHOT SOURCE=Source:Links REPO=Repo: PARANOID LOG=Results:break-snapshot.log
+interrupt .mf AmiSnap ACTION=VERIFY REPO=Repo: LOG=Results:break-verify.log
 AmiSnap ACTION=PROTECT REPO=Repo: LOG=Results:protect.log
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list-protected.log
 links SPOIL Source:Links EDIT

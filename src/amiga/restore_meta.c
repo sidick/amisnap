@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include <dos/dos.h>
+#include <dos/dosextens.h>
 #include <proto/dos.h>
 
 #include "amipath.h"
@@ -136,6 +137,35 @@ int amisnap_restore_unprotect(const char *path)
     return done;
 }
 
+/* Deletes `path` if it is a link. Only the directory it is in tells that:
+ * locking a link gives what it points to. */
+static int delete_link(const char *path)
+{
+    const char *name = (const char *)FilePart((STRPTR)path);
+    size_t dir_len = (size_t)((const char *)PathPart((STRPTR)path) - path);
+    char dir[RESTORE_META_PATH_BUF_LEN];
+    struct FileInfoBlock *fib;
+    BPTR lock;
+    int is_link = 0;
+
+    if (dir_len >= sizeof(dir)) return 0;
+    memcpy(dir, path, dir_len);
+    dir[dir_len] = '\0';
+    fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    lock = fib ? Lock((STRPTR)dir, ACCESS_READ) : 0;
+    if (lock && Examine(lock, fib)) {
+        while (ExNext(lock, fib)) {
+            if (strcasecmp((const char *)fib->fib_FileName, name) != 0) continue;
+            is_link = fib->fib_DirEntryType == ST_SOFTLINK || fib->fib_DirEntryType == ST_LINKFILE ||
+                      fib->fib_DirEntryType == ST_LINKDIR;
+            break;
+        }
+    }
+    if (lock) UnLock(lock);
+    if (fib) FreeDosObject(DOS_FIB, fib);
+    return is_link && DeleteFile((STRPTR)path) != 0;
+}
+
 int amisnap_restore_meta_unprotect(void *user, const amisnap_entry_meta *entry)
 {
     amisnap_restore_meta_ctx *ctx = (amisnap_restore_meta_ctx *)user;
@@ -143,5 +173,5 @@ int amisnap_restore_meta_unprotect(void *user, const amisnap_entry_meta *entry)
 
     return amisnap_join_amiga_path(ctx->dest_root, entry->path, entry->path_len, path, sizeof(path)) ==
                AMISNAP_OK &&
-           amisnap_restore_unprotect(path);
+           (delete_link(path) || amisnap_restore_unprotect(path));
 }

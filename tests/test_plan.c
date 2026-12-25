@@ -42,7 +42,7 @@ static uint64_t blocks_for(uint32_t block_size, uint64_t size)
 
     amisnap_plan_init(&p, block_size, 0);
     amisnap_plan_add(&p, &e, &none);
-    return amisnap_plan_need(&p) / block_size - 1; /* less the drawer for new files */
+    return amisnap_plan_need(&p) / block_size - 4; /* less what every restore takes */
 }
 
 static void cost_tests(void)

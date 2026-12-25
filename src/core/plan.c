@@ -13,7 +13,8 @@ void amisnap_plan_init(amisnap_plan *p, uint32_t block_size, size_t name_max)
     p->name_max = name_max;
     while (physical < block_size) physical *= 2; /* OFS: 488 of 512 */
     p->refs = physical / 4 - 56;
-    p->net = block_size ? 1 : 0; /* the drawer files are written in first */
+    p->net = block_size ? 4 : 0; /* the drawer files are written in first, the journal, and one
+                                    * that can't be used: tried on a disk filled to the last */
     p->peak = p->net;
 }
 
@@ -38,7 +39,7 @@ void amisnap_plan_add_dir(amisnap_plan *p)
     take(p, p->block_size ? 1 : 0);
 }
 
-static unsigned differs(const amisnap_entry_meta *e, const amisnap_plan_old *old)
+unsigned amisnap_plan_diff(const amisnap_entry_meta *e, const amisnap_plan_old *old)
 {
     size_t comment_len = e->has_comment ? e->comment_len : 0;
     unsigned diff = 0;
@@ -82,7 +83,7 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
         return step;
     }
     if (old->present) {
-        step.diff = differs(entry, old);
+        step.diff = amisnap_plan_diff(entry, old);
         step.action = step.diff ? AMISNAP_PLAN_CHANGE : AMISNAP_PLAN_SAME;
     }
     if (is_dir) {
@@ -91,6 +92,10 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
     }
 
     p->bytes += entry->size;
+    if (old->present && !step.diff && p->skip_same) {
+        p->same_files++;
+        return step;
+    }
     take(p, file_cost(p, entry->size));
     if (!old->present) p->new_files++;
     else {

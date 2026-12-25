@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "journal.h"
 #include "manifest.h"
 #include "repo.h"
 #include "repo_manifest.h"
@@ -26,6 +27,10 @@ typedef struct {
     size_t links;       /* to be made, as counted by PASS_CHECK */
     uint8_t *link_path; /* the last link PASS_CHECK saw */
     size_t link_path_len;
+    uint8_t *there;     /* a bit per file, in order: is_there()'s answers */
+    size_t files, there_cap; /* files seen in this pass; bytes at `there` */
+    int working;        /* there may be something in the staging directory */
+    int last;           /* nothing comes after the directories still open */
     int (*visit)(void *user, const amisnap_entry_meta *entry); /* PASS_PLAN */
     void *visit_user;
 } restore_ctx;
@@ -57,7 +62,6 @@ static int path_in_subtree(const uint8_t *path, size_t path_len,
  * repository keys are far shorter in every real case (see that
  * section's own reasoning) -- a path this module can't fit is
  * reported via AMISNAP_ERR_TOO_LONG rather than silently truncated. */
-#define AMISNAP_RESTORE_STAGING "amisnap-restore.tmp"
 #define RESTORE_PATH_BUF_LEN 2048
 
 static int path_to_key(const uint8_t *path, size_t path_len, char out[RESTORE_PATH_BUF_LEN])
@@ -191,6 +195,60 @@ static int open_dir_push(restore_ctx *rc, const amisnap_entry_meta *entry)
     return AMISNAP_OK;
 }
 
+static void add_name(void *user, const char *name)
+{
+    amisnap_buf *names = (amisnap_buf *)user;
+
+    amisnap_buf_bytes(names, name, strlen(name) + 1);
+}
+
+/* What a restore that was cut off left behind: files not yet whole. */
+static void clear_staging(amisnap_backend *dest)
+{
+    amisnap_buf names;
+    size_t pos;
+
+    amisnap_buf_init(&names); /* not while listing: that may confuse the list */
+    amisnap_backend_list(dest, AMISNAP_RESTORE_STAGING, add_name, &names);
+    for (pos = 0; pos < names.len; pos += strlen((const char *)names.data + pos) + 1) {
+        const char *name = (const char *)names.data + pos;
+        char key[sizeof(AMISNAP_RESTORE_STAGING) + 260];
+
+        if (strlen(name) > 256 || strcmp(name, "journal") == 0) continue;
+        strcpy(key, AMISNAP_RESTORE_STAGING "/");
+        strcat(key, name);
+        amisnap_backend_remove(dest, key);
+    }
+    amisnap_buf_free(&names);
+}
+
+static int start_work(restore_ctx *rc)
+{
+    const amisnap_buf *journal = rc->opts ? rc->opts->journal : NULL;
+    int status;
+
+    rc->working = 1;
+    if (!journal) return AMISNAP_OK;
+    clear_staging(rc->dest);
+    status = amisnap_backend_put(rc->dest, AMISNAP_JOURNAL_KEY, journal->data, journal->len);
+    if (status != AMISNAP_OK) { /* nothing was begun */
+        amisnap_backend_remove(rc->dest, AMISNAP_RESTORE_STAGING);
+        rc->working = 0;
+    }
+    return status;
+}
+
+static int end_work(restore_ctx *rc)
+{
+    int status = AMISNAP_OK;
+
+    if (rc->working && rc->opts && rc->opts->journal)
+        status = amisnap_backend_remove(rc->dest, AMISNAP_JOURNAL_KEY);
+    if (rc->working) amisnap_backend_remove(rc->dest, AMISNAP_RESTORE_STAGING);
+    rc->working = 0;
+    return status;
+}
+
 static int one_more_pass(const restore_ctx *rc)
 {
     return rc->links > 0 || (rc->opts && rc->opts->before_links);
@@ -204,8 +262,9 @@ static int one_more_pass(const restore_ctx *rc)
  * metadata of something in it. Entries are depth-first, so the first one
  * outside a directory says that nothing more will happen in it.
  */
-static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
+static int close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
 {
+    int status = AMISNAP_OK;
     /* Making a link changes the directory it is in, too, and so may
      * before_links(). */
     int more_to_come = rc->pass == PASS_WRITE && one_more_pass(rc);
@@ -213,11 +272,14 @@ static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
     while (rc->dirs) {
         open_dir *d = rc->dirs;
 
-        if (path && path_in_subtree(path, path_len, d->entry.path, d->entry.path_len)) return;
+        if (path && path_in_subtree(path, path_len, d->entry.path, d->entry.path_len)) return status;
+        /* The outermost is likely the root, whose datestamp this changes. */
+        if (rc->last && !d->parent) status = end_work(rc);
         if (!more_to_come) apply_metadata(rc, &d->entry);
         rc->dirs = d->parent;
         free(d);
     }
+    return status;
 }
 
 static int check_paths(const amisnap_entry_meta *entry)
@@ -235,6 +297,25 @@ static int plan_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
     return status == AMISNAP_OK ? rc->visit(rc->visit_user, entry) : status;
 }
 
+static int ask_if_there(restore_ctx *rc, const amisnap_entry_meta *entry)
+{
+    size_t i = rc->files++;
+
+    if (!rc->opts || !rc->opts->is_there) return 0;
+    if (i / 8 >= rc->there_cap) {
+        size_t cap = rc->there_cap ? rc->there_cap * 2 : 256;
+        uint8_t *grown = (uint8_t *)realloc(rc->there, cap);
+
+        if (!grown) return AMISNAP_ERR_NOMEM;
+        memset(grown + rc->there_cap, 0, cap - rc->there_cap);
+        rc->there = grown;
+        rc->there_cap = cap;
+    }
+    if (!rc->opts->is_there(rc->opts->user, entry)) return 0;
+    rc->there[i / 8] |= (uint8_t)(1u << (i % 8));
+    return 1;
+}
+
 /* First pass: everything the second will need, without writing anything. */
 static int check_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
@@ -242,6 +323,8 @@ static int check_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
     int status = check_paths(entry);
 
     if (status == AMISNAP_OK && is_link(entry) && rc->opts && rc->opts->make_link) rc->links++;
+    if (status == AMISNAP_OK && entry->type == AMISNAP_ETYPE_FILE && (status = ask_if_there(rc, entry)) != 0)
+        return status == 1 ? AMISNAP_OK : status;
 
     for (i = 0; status == AMISNAP_OK && i < entry->content_count; i++) {
         amisnap_buf obj;
@@ -297,6 +380,13 @@ static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
         rc->result->dirs_created++;
         return open_dir_push(rc, entry);
     }
+    if (rc->files / 8 < rc->there_cap && rc->there[rc->files / 8] >> (rc->files % 8) & 1) {
+        rc->files++;
+        rc->result->files_there++;
+        apply_metadata(rc, entry);
+        return AMISNAP_OK;
+    }
+    rc->files++;
     status = restore_file(rc, entry, key);
     if (status != AMISNAP_OK && rc->opts && rc->opts->unprotect && rc->opts->unprotect(rc->opts->user, entry))
         status = restore_file(rc, entry, key);
@@ -380,20 +470,28 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
     if (status == AMISNAP_OK) {
         pins.compare = 1;
         rc.pass = PASS_WRITE;
-        /* Not "tmp": the snapshot may have something of that name. Gone
-         * again before the root gets its datestamp, which that changes. */
+        rc.files = 0;
+        /* Not "tmp": the snapshot may have something of that name. */
         dest->staging = AMISNAP_RESTORE_STAGING;
-        status = restore_pass(&rc, snapid, &pins);
-        amisnap_backend_remove(dest, dest->staging);
-        dest->staging = staging;
+        status = start_work(&rc);
+        if (status == AMISNAP_OK) status = restore_pass(&rc, snapid, &pins);
     }
-    if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
-    if (status == AMISNAP_OK && opts && opts->before_links) status = opts->before_links(opts->user);
     if (status == AMISNAP_OK && one_more_pass(&rc)) {
+        close_dirs(&rc, NULL, 0);
+        if (opts && opts->before_links) status = opts->before_links(opts->user);
         rc.pass = PASS_LINKS;
-        status = restore_pass(&rc, snapid, &pins);
-        if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
+        if (status == AMISNAP_OK) status = restore_pass(&rc, snapid, &pins);
     }
+    if (status == AMISNAP_OK) {
+        rc.last = 1;
+        status = close_dirs(&rc, NULL, 0);
+        if (status == AMISNAP_OK) status = end_work(&rc); /* no directories at all */
+    } else if (rc.working && !(opts && opts->journal)) {
+        end_work(&rc);
+    }
+    result->unfinished = rc.working;
+    dest->staging = staging;
+    free(rc.there);
 
     while (rc.dirs) {
         open_dir *d = rc.dirs;

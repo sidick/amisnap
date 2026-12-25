@@ -31,7 +31,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 "$CC" -std=c99 -O2 -Wall -Wextra -Werror -I"$ROOT/src/core" -I"$HERE" \
-    "$ROOT/src/core/tlv.c" "$ROOT/src/core/http.c" "$ROOT/src/core/httpget.c" "$ROOT/src/core/base64.c" \
+    "$ROOT/src/core/tlv.c" "$ROOT/src/core/backend.c" "$ROOT/src/core/http.c" "$ROOT/src/core/httpget.c" "$ROOT/src/core/base64.c" \
     "$ROOT/src/core/webdav.c" "$HERE/posix_transport.c" "$HERE/live_test.c" \
     -o "$BIN"
 
