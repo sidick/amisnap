@@ -138,6 +138,10 @@ repository (critical tags make this automatic for future ciphers).
 
 ## Content objects (`objects/<hh>/<hex64>`)
 
+OFS and FFS silently cut names at 30 characters, so a repository on such
+a disk, or copied from one, has `<hex64>` shortened to its first 30
+digits. A reader that doesn't find the full name SHOULD try that.
+
 The object name is the BLAKE2s-256 of the object's **plaintext,
 uncompressed** content — dedup and `verify` always operate on that
 identity, independent of encryption and compression.
@@ -269,7 +273,10 @@ readers treat it like any other.
 1. Delete the target snapshot's manifest. The snapshot ceases to exist
    atomically.
 2. Mark: read every remaining manifest, collect referenced hashes.
-3. Sweep: delete unreferenced objects, then stale `tmp/` files.
+3. Sweep: delete unreferenced objects, then stale `tmp/` files. A
+   listed object name may be cut short (OFS and FFS keep 30 characters),
+   so an object is unreferenced only if no marked hash *starts with* its
+   name. Names that aren't 30-64 hex digits MUST be left alone.
 
 Interruption anywhere leaves only harmless garbage (sweep re-run
 collects it), never a manifest referencing a deleted object — because

@@ -1132,25 +1132,6 @@ static int parse_compress_arg(const char *word, int allow_none)
     return -1;
 }
 
-/* Is `source` the SOURCE= a snapshot recorded as its VOL_ROOT? Case and
- * one trailing '/' don't count ("Work:A//" is a different place). */
-static int same_source(const char *source, const uint8_t *root, size_t root_len)
-{
-    char a[256], b[256];
-    size_t alen = strlen(source);
-
-    if (alen >= sizeof(a) || root_len >= sizeof(b))
-        return 0;
-    memcpy(a, source, alen + 1);
-    memcpy(b, root, root_len);
-    b[root_len] = '\0';
-    if (alen > 1 && a[alen - 1] == '/' && a[alen - 2] != '/' && a[alen - 2] != ':')
-        a[alen - 1] = '\0';
-    if (root_len > 1 && b[root_len - 1] == '/' && b[root_len - 2] != '/' && b[root_len - 2] != ':')
-        b[root_len - 1] = '\0';
-    return str_ieq(a, b);
-}
-
 /* How many snapshots back to look for one of the same SOURCE. Each step
  * downloads a whole manifest, so the first backup of a new volume into a
  * long-lived repository must not walk all of it. */
@@ -1191,7 +1172,7 @@ static int load_previous_index(amisnap_backend *be, const repo_key_ctx *rk, cons
         rc = fetch_and_open_manifest(be, rk, list->ids[i], &mf);
         if (rc == AMISNAP_OK) {
             rc = amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len);
-            if (rc == AMISNAP_OK && same_source(source, root, root_len)) {
+            if (rc == AMISNAP_OK && amisnap_same_source((const uint8_t *)source, strlen(source), root, root_len)) {
                 rc = amisnap_index_build(mf.data, mf.len, out);
                 found = rc == AMISNAP_OK;
             }
@@ -1622,9 +1603,8 @@ static LONG cmd_verify(const char *repo, const char *snapid_arg, int full)
 /* PRUNE SNAPID=<id> deletes exactly that one snapshot (format.md's own
  * raw "delete the target snapshot" primitive, verbatim). PRUNE
  * KEEP_LAST=<n> is the retention-policy layer this CLI adds on top:
- * keep the N most recent snapshots (list_all_snapshots' own ascending
- * lexicographic order, format.md's own note that this is equivalent to
- * chronological order), delete every older one. Exactly one of the two
+ * keep the N most recent snapshots of each SOURCE, delete every older
+ * one (amisnap_prune_keep_last()). Exactly one of the two
  * must be given -- combining them, or giving neither, is a usage error,
  * not a guess at what the user meant. Daily/weekly/monthly retention
  * (docs/proposal.md's fuller policy) needs real calendar arithmetic
@@ -1688,25 +1668,44 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
         ids[0] = snapid_arg;
         rc = amisnap_prune_execute(&be, rk.have ? &rk.sk : NULL, ids, 1, &result);
     } else {
-        snapshot_list list;
-        const char *delete_ids[MAX_SNAPSHOTS];
-        int delete_count, keep_n, i;
+        /* Heap: together about 22KB, most of the 32KB stack. */
+        struct prune_lists {
+            snapshot_list list;
+            const char *delete_ids[MAX_SNAPSHOTS];
+            unsigned char del[MAX_SNAPSHOTS];
+        } *pl = (struct prune_lists *)malloc(sizeof(*pl));
+        size_t delete_count = 0, bad = 0, i, n = 0;
 
-        rc = list_all_snapshots(&be, &list);
+        rc = pl ? list_all_snapshots(&be, &pl->list) : AMISNAP_ERR_NOMEM;
         if (rc != AMISNAP_OK) {
             amilog_err("AmiSnap: cannot list snapshots (error %d)\n", rc);
+        } else {
+            n = (size_t)pl->list.count;
+            rc = amisnap_prune_keep_last(&be, rk.have ? &rk.sk : NULL,
+                                         (const char (*)[17])pl->list.ids, n,
+                                         (size_t)*keep_last, pl->del, &bad);
+            if (rc != AMISNAP_OK && bad < n)
+                amilog_err("AmiSnap: cannot tell which source snapshot %s is of (error %d) -- "
+                           "nothing was deleted. If it is damaged, delete it with PRUNE SNAPID=%s "
+                           "and try again\n", pl->list.ids[bad], rc, pl->list.ids[bad]);
+            else if (rc != AMISNAP_OK)
+                amilog_err("AmiSnap: cannot choose snapshots to delete (error %d) -- "
+                           "nothing was deleted\n", rc);
+        }
+        if (rc != AMISNAP_OK) {
+            free(pl);
             amisnap_repo_lock_release(&be);
             amisnap_backend_close(&be);
             return RETURN_FAIL;
         }
 
-        keep_n = (*keep_last > list.count) ? list.count : (int)*keep_last;
-        delete_count = list.count - keep_n;
-        for (i = 0; i < delete_count; i++)
-            delete_ids[i] = list.ids[i]; /* ascending order: the oldest come first */
+        for (i = 0; i < n; i++)
+            if (pl->del[i])
+                pl->delete_ids[delete_count++] = pl->list.ids[i];
 
-        rc = amisnap_prune_execute(&be, rk.have ? &rk.sk : NULL, delete_ids,
-                                    (size_t)delete_count, &result);
+        rc = amisnap_prune_execute(&be, rk.have ? &rk.sk : NULL, pl->delete_ids,
+                                    delete_count, &result);
+        free(pl);
     }
 
     amisnap_repo_lock_release(&be);
@@ -2587,7 +2586,8 @@ static const char exthelp[] =
     "  LIST       list snapshots in a repository -- REPO required\n"
     "  VERIFY     check snapshot integrity -- REPO required; SNAPID\n"
     "             (default latest), FULL optional\n"
-    "  PRUNE      apply retention -- REPO required; SNAPID or KEEP_LAST\n"
+    "  PRUNE      apply retention -- REPO required; SNAPID, or KEEP_LAST\n"
+    "             to keep that many snapshots of each source\n"
     "  APPLYUAEM  apply a .uaem metadata sidecar -- SOURCE required\n"
     "  INIT       create a new repository -- REPO required; PASSPHRASE\n"
     "             to encrypt it, COMPRESS=LZ4|DEFLATE to compress it\n"

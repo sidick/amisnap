@@ -31,8 +31,8 @@ static char snapid_b_buf[17];
  * own id-collision bump would silently make them adjacent ticks --
  * still two real snapshots either way, but distinct days keeps this
  * test's intent obvious to a reader. */
-static void commit_snapshot(amisnap_backend *repo, uint32_t days, const char *tag,
-                             char snapid_out[17])
+static void commit_snapshot_of(amisnap_backend *repo, const char *source, uint32_t days,
+                                const char *tag, char snapid_out[17])
 {
     amisnap_repo_writer rw;
     amisnap_snap_meta snap;
@@ -48,7 +48,7 @@ static void commit_snapshot(amisnap_backend *repo, uint32_t days, const char *ta
     TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
 
     memset(&vol, 0, sizeof(vol));
-    vol.vol_root = (const uint8_t *)"Work:"; vol.vol_root_len = 5;
+    vol.vol_root = (const uint8_t *)source; vol.vol_root_len = strlen(source);
     TEST_CHECK(amisnap_repo_writer_volume(&rw, &vol) == AMISNAP_OK);
 
     memset(&e, 0, sizeof(e));
@@ -65,6 +65,100 @@ static void commit_snapshot(amisnap_backend *repo, uint32_t days, const char *ta
 
     TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid_out) == AMISNAP_OK);
     amisnap_repo_writer_free(&rw);
+}
+
+static void commit_snapshot(amisnap_backend *repo, uint32_t days, const char *tag,
+                             char snapid_out[17])
+{
+    commit_snapshot_of(repo, "Work:", days, tag, snapid_out);
+}
+
+/* OFS/FFS cut names at 30 characters, so that is what the sweep sees
+ * there. It once took every object for garbage and deleted them all. */
+static void short_name_tests(void)
+{
+    amisnap_backend repo;
+    amisnap_prune_result result;
+    char a[17], b[17], key[AMISNAP_OBJECT_KEY_LEN];
+    const char *delete_ids[1];
+    uint8_t hash[32];
+
+    TEST_CHECK(system("rm -rf " REPODIR "-short") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-short", &repo) == AMISNAP_OK);
+    commit_snapshot(&repo, 2000, "a", a);
+    commit_snapshot(&repo, 2001, "b", b);
+    TEST_CHECK(system("cd " REPODIR "-short/objects && for f in */*; do "
+                      "mv $f $(echo $f | cut -c1-33); done") == 0);
+    TEST_CHECK(amisnap_backend_put(&repo, "objects/00/readme", "x", 1) == AMISNAP_OK);
+
+    delete_ids[0] = a;
+    TEST_CHECK(amisnap_prune_execute(&repo, NULL, delete_ids, 1, &result) == AMISNAP_OK);
+    TEST_CHECK(result.objects_deleted == 1);
+    amisnap_blake2s256("same bytes", 10, hash);
+    amisnap_repo_object_key(hash, key);
+    key[8 + 33] = '\0'; /* "objects/" + "hh/" + 30 */
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 1);
+    amisnap_blake2s256("unique to b", 11, hash);
+    amisnap_repo_object_key(hash, key);
+    key[8 + 33] = '\0';
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 1);
+    amisnap_blake2s256("unique to a", 11, hash);
+    amisnap_repo_object_key(hash, key);
+    key[8 + 33] = '\0';
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 0);
+    TEST_CHECK(amisnap_backend_exists(&repo, "objects/00/readme") == 1); /* not ours */
+    amisnap_backend_close(&repo);
+}
+
+/* KEEP_LAST counts per source: DH0: daily and DH1: once, long ago, must
+ * not cost DH1: its only snapshot. */
+static void keep_last_tests(void)
+{
+    /* oldest first; case and a trailing slash don't make a new source */
+    static const char *const sources[] = { "DH1:", "DH0:", "Work:A", "dh0:", "DH0:", "Work:a/", "DH0:" };
+    enum { N = sizeof(sources) / sizeof(sources[0]) };
+    amisnap_backend repo;
+    amisnap_prune_result result;
+    char ids[N][17], key[64];
+    const char *delete_ids[N];
+    unsigned char del[N];
+    size_t i, bad, n = 0;
+
+    TEST_CHECK(system("rm -rf " REPODIR "-keep") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-keep", &repo) == AMISNAP_OK);
+    for (i = 0; i < N; i++) {
+        char tag[8];
+        snprintf(tag, sizeof(tag), "k%d", (int)i);
+        commit_snapshot_of(&repo, sources[i], 3000 + (uint32_t)i, tag, ids[i]);
+    }
+
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, N, 2, del, &bad) == AMISNAP_OK);
+    /* DH0: has four, so its two oldest go; nothing else has more than two */
+    TEST_CHECK(memcmp(del, "\0\1\0\1\0\0\0", N) == 0);
+
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, N, 1, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\0\1\1\1\1\0\0", N) == 0);
+    for (i = 0; i < N; i++)
+        if (del[i]) delete_ids[n++] = ids[i];
+    TEST_CHECK(amisnap_prune_execute(&repo, NULL, delete_ids, n, &result) == AMISNAP_OK);
+    TEST_CHECK(result.snapshots_deleted == 4 && result.objects_deleted == 4);
+    snprintf(key, sizeof(key), "snapshots/%s.mf", ids[0]);
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 1);
+
+    /* An unreadable manifest: refuse, and say which. Not needed for 0
+     * (delete all) or when nothing could be deleted anyway. */
+    TEST_CHECK(amisnap_backend_remove(&repo, key) == AMISNAP_OK);
+    TEST_CHECK(amisnap_backend_put(&repo, key, "junk", 4) == AMISNAP_OK);
+    memcpy(ids[1], ids[5], 17);
+    memcpy(ids[2], ids[6], 17); /* the three left: DH1: (damaged), Work:A, DH0: */
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 3, 1, del, &bad) < 0);
+    TEST_CHECK(bad == 0);
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 3, 3, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\0\0\0", 3) == 0);
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 3, 0, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\1\1\1", 3) == 0);
+
+    amisnap_backend_close(&repo);
 }
 
 static int count_snapshots_cb_n;
@@ -86,6 +180,9 @@ void run_prune_tests(void)
 
     g_snapid_a = snapid_a_buf;
     g_snapid_b = snapid_b_buf;
+
+    short_name_tests();
+    keep_last_tests();
 
     TEST_CHECK(system("rm -rf " REPODIR) == 0);
     TEST_CHECK(amisnap_backend_dir_open(REPODIR, &repo) == AMISNAP_OK);

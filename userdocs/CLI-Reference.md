@@ -164,7 +164,11 @@ AmiSnap ACTION=PRUNE REPO=<path> KEEP_LAST=<n>
 Exactly one of `SNAPID=` or `KEEP_LAST=` must be given -- combining them
 or giving neither is a usage error, not a guess at what you meant.
 `SNAPID=<id>` deletes exactly that one snapshot. `KEEP_LAST=<n>` keeps
-the `n` most recent snapshots and deletes every older one. Either way,
+the `n` most recent snapshots **of each `SOURCE=`** and deletes every
+older one, so a volume you back up monthly isn't pushed out by one you
+back up daily. A source you no longer back up keeps its last `n` too;
+delete those with `SNAPID=`. If a snapshot is too damaged to tell which
+source it is of, nothing is deleted and it is named. Either way,
 pruning deletes the target snapshot's manifest(s) first, then sweeps any
 content object no longer referenced by any surviving snapshot -- a
 crash partway through a `PRUNE` never corrupts a snapshot that wasn't

@@ -5,6 +5,7 @@
 
 #include "manifest.h"
 #include "prune.h"
+#include "index.h"
 #include "repo.h"
 
 #define SNAPID_KEY_LEN 32   /* "snapshots/" + 16 + ".mf" + NUL, generous */
@@ -13,7 +14,7 @@
  * chars + NUL each) -- the "mark" set. Comparing filenames as hex
  * strings sidesteps writing a hex decoder: every object's on-disk name
  * already *is* its hash in this exact format (repo.c's own
- * amisnap_repo_object_key), so string equality is hash equality. */
+ * amisnap_repo_object_key), or the start of it: is_garbage_object(). */
 typedef struct {
     char (*hashes)[65];
     size_t count, cap;
@@ -46,9 +47,34 @@ static int hexcmp(const void *a, const void *b)
     return strcmp((const char *)a, (const char *)b);
 }
 
-static int hashset_contains(const hashset *hs, const char *hex64)
+/* OFS and FFS silently cut a file name at 30 characters, and list it back
+ * that way: 120 bits of the hash, still unique. Nothing shorter can be an
+ * object of ours. */
+#define MIN_OBJECT_NAME 30
+
+/* May the sweep delete objects/<hh>/<name>? Only if it is an object name,
+ * full or cut short, that no marked hash starts with. Anything else is
+ * not ours, or not understood, and stays. */
+static int is_garbage_object(const hashset *hs, const char *name)
 {
-    return bsearch(hex64, hs->hashes, hs->count, sizeof(*hs->hashes), hexcmp) != NULL;
+    char key[65];
+    size_t len = strlen(name), lo = 0, hi = hs->count, i;
+
+    if (len < MIN_OBJECT_NAME || len > 64)
+        return 0;
+    for (i = 0; i < len; i++) {
+        char c = name[i];
+        if (c >= 'A' && c <= 'F') c = (char)(c + 32); /* case-folding filesystem */
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return 0;
+        key[i] = c;
+    }
+    while (lo < hi) { /* first marked hash whose first `len` chars are >= key */
+        size_t mid = lo + (hi - lo) / 2;
+        if (strncmp(hs->hashes[mid], key, len) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo == hs->count || strncmp(hs->hashes[lo], key, len) != 0;
 }
 
 /* --- mark: decode every surviving manifest, collect every E_CONTENT
@@ -130,7 +156,7 @@ static void sweep_obj_cb(void *user, const char *name)
     int rc;
 
     if (soc->status != AMISNAP_OK) return;
-    if (hashset_contains(soc->hs, name)) return; /* still referenced -- keep */
+    if (!is_garbage_object(soc->hs, name)) return;
 
     snprintf(key, sizeof(key), "objects/%s/%s", soc->bucket, name);
     rc = amisnap_backend_remove(soc->repo, key);
@@ -265,5 +291,70 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
     stc.status = AMISNAP_OK;
     rc = amisnap_backend_list(repo, "tmp", sweep_tmp_cb, &stc);
     if (rc == AMISNAP_OK) rc = stc.status;
+    return rc;
+}
+
+typedef struct {
+    uint8_t *root; /* owned */
+    size_t root_len;
+    size_t seen;
+} source_group;
+
+int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
+                             const char (*ids)[17], size_t count, size_t keep,
+                             unsigned char *del, size_t *bad)
+{
+    source_group *groups = NULL;
+    size_t ngroups = 0, i, g;
+    int rc = AMISNAP_OK;
+
+    *bad = count;
+    memset(del, keep == 0 ? 1 : 0, count);
+    if (keep == 0 || keep >= count)
+        return AMISNAP_OK;
+
+    for (i = count; i-- > 0; ) { /* newest first */
+        char key[SNAPID_KEY_LEN];
+        amisnap_buf raw, mf;
+        const uint8_t *root;
+        size_t root_len;
+
+        snprintf(key, sizeof(key), "snapshots/%s.mf", ids[i]);
+        rc = amisnap_backend_get(repo, key, &raw);
+        if (rc == AMISNAP_OK) {
+            rc = amisnap_repo_open_manifest(subkeys, ids[i], raw.data, raw.len, &mf);
+            amisnap_buf_free(&raw);
+        }
+        if (rc != AMISNAP_OK) { *bad = i; break; }
+        rc = amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len);
+        if (rc != AMISNAP_OK) { amisnap_buf_free(&mf); *bad = i; break; }
+
+        for (g = 0; g < ngroups; g++)
+            if (amisnap_same_source(groups[g].root, groups[g].root_len, root, root_len))
+                break;
+        if (g == ngroups) {
+            source_group *grown = (source_group *)realloc(groups, (ngroups + 1) * sizeof(*grown));
+            uint8_t *copy = (uint8_t *)malloc(root_len ? root_len : 1);
+
+            if (grown) groups = grown;
+            if (!grown || !copy) {
+                free(copy);
+                amisnap_buf_free(&mf);
+                rc = AMISNAP_ERR_NOMEM;
+                break;
+            }
+            memcpy(copy, root, root_len);
+            groups[g].root = copy;
+            groups[g].root_len = root_len;
+            groups[g].seen = 0;
+            ngroups++;
+        }
+        amisnap_buf_free(&mf);
+        if (++groups[g].seen > keep)
+            del[i] = 1;
+    }
+
+    for (g = 0; g < ngroups; g++) free(groups[g].root);
+    free(groups);
     return rc;
 }

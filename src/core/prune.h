@@ -54,4 +54,17 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
                            const char *const *delete_snapids,
                            size_t delete_count, amisnap_prune_result *result);
 
+/* Retention: keep the newest `keep` snapshots of EACH source (VOL_ROOT),
+ * so a rarely backed up volume isn't pushed out by a frequent one.
+ * `ids` holds every snapid in the repository, ascending. Sets del[i] to 1
+ * for each one to delete, else 0; deletes nothing itself.
+ *
+ * A manifest that can't be read has no known source, so nothing can be
+ * decided safely: returns the error, with *bad set to its index. (*bad is
+ * `count` for errors not about one snapshot.) No manifest is read when the
+ * answer doesn't depend on it: `keep` is 0, or at least `count`. */
+int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
+                             const char (*ids)[17], size_t count, size_t keep,
+                             unsigned char *del, size_t *bad);
+
 #endif /* AMISNAP_PRUNE_H */

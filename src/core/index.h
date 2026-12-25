@@ -50,6 +50,10 @@ void amisnap_index_free(amisnap_index *idx);
 int amisnap_manifest_vol_root(const uint8_t *data, size_t len,
                                const uint8_t **root, size_t *root_len);
 
+/* Do two SOURCE=/VOL_ROOT strings name the same source? Case (ASCII) and
+ * one trailing '/' don't count; "Work:A//" is a different place. */
+int amisnap_same_source(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen);
+
 /* Binary search over amisnap_index_build()'s own path-sorted order --
  * originally an O(n) linear scan "fine for the ~50k-file target...
  * flagged as a candidate to optimise if a real incremental-run

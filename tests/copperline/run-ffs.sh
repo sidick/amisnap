@@ -196,6 +196,10 @@ EOF
     check_log verify.log "^Verify .*0 missing, 0 corrupt$"
     check_log restore.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
     check_log readback.log "^readback: end$"
+    # KEEP_LAST counts per source: of six snapshots, the newest of Source:
+    # and the only one of Source:Sub stay.
+    check_log prune.log "^Prune .*: 4 snapshots, "
+    check_log verify2.log "^Verify 0000ffff00000001 .*0 missing, 0 corrupt$"
 
     # --- content fidelity: extract the restored floppy back to the host via
     # xdftool unpack (there's no HOSTFS-style live host directory for a real

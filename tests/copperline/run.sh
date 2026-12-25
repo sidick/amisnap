@@ -134,6 +134,10 @@ check_log list.log " entries"
 check_log verify.log "^Verify .*0 missing, 0 corrupt$"
 check_log restore.log "^Restored "
 check_log readback.log "^readback: end$"
+# KEEP_LAST counts per source: of six snapshots, the newest of Source:
+# and the only one of Source:Sub stay.
+check_log prune.log "^Prune .*: 4 snapshots, "
+check_log verify2.log "^Verify 0000ffff00000001 .*0 missing, 0 corrupt$"
 
 # --- content fidelity: RESTORE defaults to the latest snapshot
 # (snapshot3, taken after modify.c ran), so root.txt must reflect the

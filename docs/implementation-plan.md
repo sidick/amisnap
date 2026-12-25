@@ -375,6 +375,14 @@ failing in CI since the volamos migration above; `:2` fixes that.
   the newest of all: another volume's `S/Startup-Sequence` must never
   stand in for this one's, and alternating two sources used to lose the
   fast path every time. Looks at most 16 manifests back.
+- **`KEEP_LAST` counts per source** (`amisnap_prune_keep_last()`), for the
+  same reason: counted together, a daily DH0: pushed out every snapshot
+  of a monthly DH1:. If a manifest can't be read, nothing is deleted.
+- **`PRUNE` destroyed repositories on OFS/FFS disks.** Those cut object
+  names at 30 characters; the sweep compared them with full hashes, so
+  every object looked unreferenced. Found the first time a harness ran
+  PRUNE on a real filesystem. The sweep now matches by prefix and leaves
+  unknown names alone; `run.sh`/`run-ffs.sh` PRUNE and then VERIFY FULL.
 - Found on the way: libnix's `opendir()` does not set errno, so listing a
   missing directory was an I/O error on the Amiga, not an empty list.
 - Tested on OFS/FFS in `run-ffs.sh`; Copperline's HOSTFS enforces neither

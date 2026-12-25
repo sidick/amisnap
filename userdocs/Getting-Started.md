@@ -110,7 +110,7 @@ of the snapshot rather than the whole thing; see
 1.C:> AmiSnap ACTION=PRUNE REPO=Backup:MyRepo KEEP_LAST=7
 ```
 
-Deletes every snapshot except the 7 most recent, then reclaims any
+Deletes every snapshot except the 7 most recent of each source, then reclaims any
 content object no longer referenced by anything that's left. See
 [CLI Reference](CLI-Reference.md) for `PRUNE`'s other form
 (`SNAPID=<id>`, delete exactly one snapshot).

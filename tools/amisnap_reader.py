@@ -664,6 +664,18 @@ def object_key(hash32):
     return "objects/%s/%s" % (hexhash[0:2], hexhash)
 
 
+def object_path(repo_dir, hash32):
+    """Path of an object. OFS and FFS cut its 64-character name at 30, and
+    a repository copied from such a disk keeps the short names (format.md
+    "Content objects"). Returns the full path if neither exists."""
+    path = os.path.join(repo_dir, object_key(hash32))
+    if not os.path.exists(path):
+        folder, name = os.path.split(path)
+        if os.path.exists(os.path.join(folder, name[:30])):
+            return os.path.join(folder, name[:30])
+    return path
+
+
 def list_snapshot_ids(repo_dir):
     snaps_dir = os.path.join(repo_dir, "snapshots")
     if not os.path.isdir(snaps_dir):
@@ -871,7 +883,7 @@ def decode_object_frame(data, expected_usize, key):
 
 def read_object(repo_dir, hash32, expected_size, subkeys=None, objcomp=OBJCOMP_RAW):
     key = object_key(hash32)
-    path = os.path.join(repo_dir, key)
+    path = object_path(repo_dir, hash32)
     with open(path, "rb") as f:
         data = f.read()
 
@@ -958,7 +970,7 @@ def cmd_verify(args):
         for ref in entry["content"]:
             checked += 1
             key = object_key(ref["hash"])
-            path = os.path.join(args.repo, key)
+            path = object_path(args.repo, ref["hash"])
             if not os.path.exists(path):
                 missing += 1
                 print("MISSING: %s (referenced by %r)" % (key, entry["path"]))

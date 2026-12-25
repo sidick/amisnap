@@ -228,6 +228,17 @@ if [ ! -f "$ENC_DEST/Docs/notes.txt" ] || ! grep -q "^notes\$" "$ENC_DEST/Docs/n
     fail=1
 fi
 
+# OFS/FFS cut object names at 30 characters; a repository copied off such a
+# disk must still be readable.
+SHORT_REPO="$ROOT/build/cross-check-repo-short"
+rm -rf "$SHORT_REPO"
+"$GEN" "$SHORT_REPO" >/dev/null
+(cd "$SHORT_REPO/objects" && for f in */*; do mv "$f" "$(echo "$f" | cut -c1-33)"; done)
+if ! python3 "$READER" verify "$SHORT_REPO" --full | grep -q "2 objects checked, 0 missing, 0 corrupt\$"; then
+    echo "FAIL: repository with shortened object names not readable"
+    fail=1
+fi
+
 # Wrong passphrase must fail closed (a real error), never silently
 # produce garbage or fall through to plaintext access.
 set +e

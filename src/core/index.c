@@ -119,6 +119,29 @@ int amisnap_manifest_vol_root(const uint8_t *data, size_t len,
     return AMISNAP_OK;
 }
 
+static size_t trim_slash(const uint8_t *s, size_t len)
+{
+    if (len > 1 && s[len - 1] == '/' && s[len - 2] != '/' && s[len - 2] != ':')
+        return len - 1;
+    return len;
+}
+
+int amisnap_same_source(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen)
+{
+    size_t i;
+
+    alen = trim_slash(a, alen);
+    blen = trim_slash(b, blen);
+    if (alen != blen)
+        return 0;
+    for (i = 0; i < alen; i++) {
+        uint8_t ca = (a[i] >= 'a' && a[i] <= 'z') ? (uint8_t)(a[i] - 32) : a[i];
+        uint8_t cb = (b[i] >= 'a' && b[i] <= 'z') ? (uint8_t)(b[i] - 32) : b[i];
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
 void amisnap_index_free(amisnap_index *idx)
 {
     size_t i;
