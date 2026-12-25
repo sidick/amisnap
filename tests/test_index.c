@@ -40,7 +40,7 @@ static amisnap_buf build_sample_manifest(void)
     e.date_days = 5000; e.date_mins = 0; e.date_ticks = 0;
     TEST_CHECK(amisnap_manifest_writer_entry(&w, &e) == AMISNAP_OK);
 
-    TEST_CHECK(amisnap_manifest_writer_finish(&w, &out) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_writer_finish(&w, "0123456789abcdef", &out) == AMISNAP_OK);
     amisnap_manifest_writer_free(&w);
     return out;
 }
@@ -71,7 +71,7 @@ static void subtree_tests(void)
         e.type = AMISNAP_ETYPE_DIR;
         TEST_CHECK(amisnap_manifest_writer_entry(&w, &e) == AMISNAP_OK);
     }
-    TEST_CHECK(amisnap_manifest_writer_finish(&w, &mf) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_writer_finish(&w, "0123456789abcdef", &mf) == AMISNAP_OK);
     amisnap_manifest_writer_free(&w);
     TEST_CHECK(amisnap_index_build(mf.data, mf.len, &idx) == AMISNAP_OK);
     TEST_CHECK(amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len) == AMISNAP_OK);

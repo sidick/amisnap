@@ -135,7 +135,7 @@ void run_repo_encrypted_tests(void)
          * a real reader would (not the nonce read back from the object
          * -- confirming the derivation itself is reproducible, not just
          * that decrypt_frame can undo whatever encrypt_frame did). */
-        amisnap_repo_object_nonce(sk.nonce, content_hash, nonce);
+        amisnap_repo_object_nonce(sk.object.nonce, content_hash, nonce);
         TEST_CHECK(memcmp(obj.data, nonce, AMISNAP_REPO_NONCE_SIZE) == 0);
         amisnap_buf_free(&obj);
     }
@@ -150,6 +150,36 @@ void run_repo_encrypted_tests(void)
         TEST_CHECK(vresult.objects_corrupt == 0);
     }
 
+    /* --- A genuine manifest under another snapshot's name is refused. --- */
+    {
+        amisnap_buf plain;
+        TEST_CHECK(amisnap_repo_open_manifest(&sk, snapid, mf_raw.data, mf_raw.len, &plain) == AMISNAP_OK);
+        amisnap_buf_free(&plain);
+        TEST_CHECK(amisnap_repo_open_manifest(&sk, "0123456789abcdef", mf_raw.data, mf_raw.len, &plain)
+                   == AMISNAP_ERR_MALFORMED);
+    }
+
+    /* --- An object is not accepted as a manifest, though both use the
+     * same frame: back up a file holding a manifest, then plant its
+     * object as one. --- */
+    {
+        uint8_t nonce[AMISNAP_REPO_NONCE_SIZE], *forged;
+        amisnap_buf inner, plain;
+        size_t bodylen;
+
+        TEST_CHECK(amisnap_repo_open_manifest(&sk, snapid, mf_raw.data, mf_raw.len, &inner) == AMISNAP_OK);
+        bodylen = inner.len - 8;
+        forged = (uint8_t *)malloc(mf_raw.len);
+        memcpy(forged, mf_raw.data, 8); /* header, encrypted flag set */
+        amisnap_blake2s256(inner.data + 8, bodylen, content_hash);
+        amisnap_repo_object_nonce(sk.object.nonce, content_hash, nonce);
+        amisnap_repo_encrypt_frame(&sk.object, nonce, inner.data + 8, bodylen, forged + 8);
+        TEST_CHECK(amisnap_repo_open_manifest(&sk, snapid, forged, mf_raw.len, &plain)
+                   == AMISNAP_ERR_HASH_MISMATCH);
+        free(forged);
+        amisnap_buf_free(&inner);
+    }
+
     /* --- verify with no key at all: refuses outright rather than
      * reporting a false-clean result. --- */
     {
@@ -159,7 +189,7 @@ void run_repo_encrypted_tests(void)
     }
 
     /* --- verify with the WRONG key: the manifest itself won't even
-     * decrypt (nonce-discipline check / MAC failure), so this fails
+     * decrypt (MAC failure), so this fails
      * before ever reaching the per-object check. --- */
     {
         amisnap_verify_result vresult;
@@ -188,6 +218,56 @@ void run_repo_encrypted_tests(void)
     }
 
     amisnap_buf_free(&mf_raw);
+    amisnap_backend_close(&be);
+}
+
+#define NONCEDIR "build/test-repo-encrypted-nonce"
+
+static void small_snapshot(amisnap_backend *be, const amisnap_repo_subkeys *sk, uint32_t ticks,
+                           const char *comment, char snapid[17], uint8_t nonce[AMISNAP_REPO_NONCE_SIZE])
+{
+    amisnap_repo_writer rw;
+    amisnap_snap_meta snap;
+    amisnap_buf mf;
+    char key[40];
+
+    amisnap_repo_writer_init(&rw, be, sk);
+    memset(&snap, 0, sizeof(snap));
+    snap.created_ticks = ticks; /* day 0: a clock that was never set */
+    snap.has_comment = 1;
+    snap.comment = (const uint8_t *)comment; snap.comment_len = strlen(comment);
+    TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+    TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
+    amisnap_repo_writer_free(&rw);
+    snprintf(key, sizeof(key), "snapshots/%s.mf", snapid);
+    TEST_CHECK(amisnap_backend_get(be, key, &mf) == AMISNAP_OK);
+    memcpy(nonce, mf.data + 8, AMISNAP_REPO_NONCE_SIZE);
+    amisnap_buf_free(&mf);
+}
+
+/* Deleting the newest snapshot while the clock is behind gives the next
+ * one the same snapid. The nonce must differ all the same: it was once
+ * derived from the snapid alone, which exposed the XOR of the two. */
+void run_manifest_nonce_tests(void)
+{
+    amisnap_backend be;
+    amisnap_repo_subkeys sk;
+    amisnap_prune_result pr;
+    uint8_t key[32], n0[AMISNAP_REPO_NONCE_SIZE], n1[AMISNAP_REPO_NONCE_SIZE], n2[AMISNAP_REPO_NONCE_SIZE];
+    char id0[17], id1[17], id2[17];
+    const char *ids[1];
+
+    memset(key, 0x5A, sizeof(key));
+    amisnap_repo_derive_subkeys(key, &sk);
+    TEST_CHECK(system("rm -rf " NONCEDIR) == 0);
+    TEST_CHECK(amisnap_backend_dir_open(NONCEDIR, &be) == AMISNAP_OK);
+    small_snapshot(&be, &sk, 500, "first", id0, n0);
+    small_snapshot(&be, &sk, 100, "second", id1, n1);
+    ids[0] = id1;
+    TEST_CHECK(amisnap_prune_execute(&be, &sk, ids, 1, &pr) == AMISNAP_OK);
+    small_snapshot(&be, &sk, 200, "third!", id2, n2);
+    TEST_CHECK(strcmp(id1, id2) == 0); /* the premise */
+    TEST_CHECK(memcmp(n1, n2, sizeof(n1)) != 0);
     amisnap_backend_close(&be);
 }
 

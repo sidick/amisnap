@@ -122,7 +122,7 @@ void run_manifest_tests(void)
     /* --- Happy path: build, encode, decode, verify every field. --- */
     amisnap_manifest_writer_init(&w);
     build_sample(&w);
-    TEST_CHECK(amisnap_manifest_writer_finish(&w, &out) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_writer_finish(&w, "0123456789abcdef", &out) == AMISNAP_OK);
     amisnap_manifest_writer_free(&w);
 
     TEST_CHECK(amisnap_manifest_decode(out.data, out.len, &v) == AMISNAP_OK);
@@ -157,7 +157,7 @@ void run_manifest_tests(void)
 
         amisnap_manifest_writer_init(&w2);
         build_sample(&w2);
-        TEST_CHECK(amisnap_manifest_writer_finish(&w2, &out2) == AMISNAP_OK);
+        TEST_CHECK(amisnap_manifest_writer_finish(&w2, "0123456789abcdef", &out2) == AMISNAP_OK);
         amisnap_manifest_writer_free(&w2);
 
         out2.data[20] ^= 0xFF; /* well inside the header/body, before REC_END */
@@ -174,7 +174,7 @@ void run_manifest_tests(void)
 
         amisnap_manifest_writer_init(&w3);
         build_sample(&w3);
-        TEST_CHECK(amisnap_manifest_writer_finish(&w3, &out3) == AMISNAP_OK);
+        TEST_CHECK(amisnap_manifest_writer_finish(&w3, "0123456789abcdef", &out3) == AMISNAP_OK);
         amisnap_manifest_writer_free(&w3);
 
         /* Re-encode without ever calling finish's REC_END append: reuse

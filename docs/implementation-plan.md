@@ -387,6 +387,11 @@ failing in CI since the volamos migration above; `:2` fixes that.
   `RESTORE` and `VERIFY` try the first 30 characters when the full name
   isn't there, on every backend. The writer doesn't look, so such a copy
   may store some objects a second time; harmless, PRUNE keeps both.
+- **Manifest nonce reuse.** "Greatest snapid plus one" gives a deleted
+  newest snapshot's id to the next one, and the manifest nonce came from
+  the snapid alone. It now comes from END_HASH and the snapid; END_SNAPID
+  binds a manifest to its name; manifests have their own subkeys. Old
+  encrypted repositories no longer open (no release wrote any).
 - Found on the way: libnix's `opendir()` does not set errno, so listing a
   missing directory was an I/O error on the Amiga, not an empty list.
 - Tested on OFS/FFS in `run-ffs.sh`; Copperline's HOSTFS enforces neither

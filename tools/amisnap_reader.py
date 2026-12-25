@@ -126,6 +126,7 @@ TAG_E_XHASH = 0x0049
 # REC_END fields
 TAG_END_COUNT = 0x8050
 TAG_END_HASH = 0x8051
+TAG_END_SNAPID = 0x8052
 
 ETYPE_FILE = 1
 ETYPE_DIR = 2
@@ -346,19 +347,16 @@ def _subkey(parent, label):
 
 
 def derive_subkeys(repo_key):
+    """Objects and manifests use the same frame, so each has its own keys."""
     return {
-        "enc": _subkey(repo_key, "AmiSnap-object-enc-v1"),
-        "mac": _subkey(repo_key, "AmiSnap-object-mac-v1"),
-        "nonce": _subkey(repo_key, "AmiSnap-object-nonce-v1"),
+        kind: {use: _subkey(repo_key, "AmiSnap-%s-%s-v1" % (kind, use))
+               for use in ("enc", "mac", "nonce")}
+        for kind in ("object", "manifest")
     }
 
 
 def object_nonce(subkey_nonce, content_hash):
     return hashlib.blake2s(content_hash, key=subkey_nonce, digest_size=32).digest()[:NONCE_SIZE]
-
-
-def manifest_nonce(subkey_nonce, snapid_bytes):
-    return hashlib.blake2s(snapid_bytes, key=subkey_nonce, digest_size=32).digest()[:NONCE_SIZE]
 
 
 def _mac16(key, nonce, ciphertext):
@@ -565,6 +563,10 @@ def decode_end(value):
             if len(v) != 32:
                 raise FormatError("bad END_HASH field length %d" % len(v))
             out["hash"] = v
+        elif tag == TAG_END_SNAPID:
+            if len(v) != 16:
+                raise FormatError("bad END_SNAPID field length %d" % len(v))
+            out["snapid"] = v
         elif tag & TAG_CRITICAL:
             raise FormatError("unknown critical tag 0x%04x in REC_END" % tag)
     if "count" not in out or "hash" not in out:
@@ -698,11 +700,9 @@ def open_manifest(repo_dir, snapid, subkeys):
     """Fetches snapshots/<snapid>.mf and decrypts it if its common
     header's flags bit 0 is set (docs/format.md "Encryption ...
     Manifests"), mirroring src/core/repo.c's own
-    amisnap_repo_open_manifest() exactly -- including its consistency
-    check that the frame's own embedded nonce matches the deterministic
-    derivation from `snapid` (a protocol-violation check the MAC alone
-    wouldn't catch, since the MAC covers whatever nonce is actually
-    present). Returns raw bytes with a plaintext (flags=0) header,
+    amisnap_repo_open_manifest() exactly -- including its check that
+    END_SNAPID is `snapid` (the MAC proves a manifest is genuine, not
+    that it is this one). Returns raw bytes with a plaintext (flags=0) header,
     ready for parse_manifest() -- callers never need to know CIPHER was
     involved."""
     path = os.path.join(repo_dir, "snapshots", "%s.mf" % snapid)
@@ -724,14 +724,14 @@ def open_manifest(repo_dir, snapid, subkeys):
     if len(frame) < NONCE_SIZE + MAC_SIZE:
         raise FormatError("encrypted manifest frame too short")
 
-    expect_nonce = manifest_nonce(subkeys["nonce"], snapid.encode("ascii"))
-    if frame[:NONCE_SIZE] != expect_nonce:
-        raise FormatError(
-            "%s.mf's nonce doesn't match the deterministic derivation from its own "
-            "snapid -- this manifest wasn't produced the way this repository's own "
-            "writer produces them" % snapid)
-
-    plaintext_body = decrypt_frame(subkeys, frame)
+    plaintext_body = decrypt_frame(subkeys["manifest"], frame)
+    for tag, value, _ in iter_tlv(plaintext_body):
+        if tag == REC_END:
+            if decode_end(value).get("snapid") != snapid.encode("ascii"):
+                raise FormatError("%s.mf holds a different snapshot than its name says" % snapid)
+            break
+    else:
+        raise FormatError("%s.mf has no REC_END -- not a valid snapshot" % snapid)
     header = MAGIC + bytes([FTYPE_MANIFEST, FORMAT_VERSION]) + struct.pack(">H", 0)
     return header + plaintext_body
 
@@ -925,9 +925,9 @@ def read_object(repo_dir, hash32, expected_size, subkeys=None, objcomp=OBJCOMP_R
     # decoding strips the compression wrapper back off -- mirroring
     # src/core/repo.c's write_object(), which hashes `body`/`bodylen`
     # (the same bytes) for the identical reason.
-    plaintext = decrypt_frame(subkeys, data)
+    plaintext = decrypt_frame(subkeys["object"], data)
     body_hash = hashlib.blake2s(plaintext, digest_size=32).digest()
-    expect_nonce = object_nonce(subkeys["nonce"], body_hash)
+    expect_nonce = object_nonce(subkeys["object"]["nonce"], body_hash)
     if data[:NONCE_SIZE] != expect_nonce:
         raise FormatError("%s: nonce doesn't match the deterministic derivation from its "
                            "own (post-compression) content hash -- this object wasn't "

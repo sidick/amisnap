@@ -241,6 +241,7 @@ volume (proposal, "Repository format"):
 |--------|------------|-------|
 | 0x8050 | END_COUNT  | u32: number of REC_ENTRY records — truncation tripwire |
 | 0x8051 | END_HASH   | 32 bytes: BLAKE2s-256 over every manifest byte from `magic` up to (not including) this REC_END record — manifests aren't content-addressed, so they carry their own integrity check |
+| 0x8052 | END_SNAPID | 16 bytes: the `<snapid>` in the manifest's file name. Writers MUST emit it. A reader MUST refuse an encrypted manifest where it is missing or differs from the name: the MAC proves a manifest is genuine, not that it is the one asked for |
 
 A manifest without a valid REC_END is not a snapshot (see Commit
 protocol) — readers MUST treat it as absent/corrupt, never as "best
@@ -298,9 +299,16 @@ From `K`:
 
 | label                        | use                                   |
 |------------------------------|----------------------------------------|
-| `"AmiSnap-object-enc-v1"`    | `K_enc` — object/manifest ChaCha20 key |
-| `"AmiSnap-object-mac-v1"`    | `K_mac` — object/manifest MAC key      |
-| `"AmiSnap-object-nonce-v1"`  | `K_nonce` — deterministic nonce derivation (below) |
+| `"AmiSnap-object-enc-v1"`    | `K_enc` for objects — ChaCha20 key     |
+| `"AmiSnap-object-mac-v1"`    | `K_mac` for objects — MAC key          |
+| `"AmiSnap-object-nonce-v1"`  | `K_nonce` for objects — nonce derivation (below) |
+| `"AmiSnap-manifest-enc-v1"`  | `K_enc` for manifests                  |
+| `"AmiSnap-manifest-mac-v1"`  | `K_mac` for manifests                  |
+| `"AmiSnap-manifest-nonce-v1"`| `K_nonce` for manifests                |
+
+Objects and manifests share one frame layout, so they MUST NOT share
+keys: a backed-up file's object would then pass as an authentic
+manifest. Any new kind of encrypted file needs its own set.
 
 From the KDF-derived wrapping key `K_wrap = PBKDF2-HMAC-SHA256(passphrase,
 salt, iters, 32)` (the `KDF` tag's parameters):
@@ -334,8 +342,12 @@ at zero extra RNG cost:
   the same raw content re-stored later under different compression,
   and this scheme stays safe across exactly that case.
 - **Manifest nonce** = first 12 bytes of `keyed-BLAKE2s-256(key=K_nonce,
-  message=<snapid>)`. `<snapid>` is unique per manifest by
-  construction (see "Layout" above).
+  message=END_HASH ‖ <snapid>)`. Those two decide every byte of the
+  manifest, so the nonce repeats only if the whole plaintext does.
+  `<snapid>` alone is not enough: delete the newest snapshot while the
+  clock is behind, and the next one gets the same id. Readers use the
+  stored nonce and MUST NOT insist on this derivation; a later writer
+  may choose another that never repeats, such as a random one.
 - **WRAPPED_KEY nonce** is a genuinely fresh 12 random bytes from the
   DRBG at every (re)wrap — wrapping is rare (init / passphrase change,
   never per-object), so it isn't CPU-budget-sensitive, and a random
@@ -352,7 +364,7 @@ accepted trade-off: an attacker with the repository learns plaintext
 equality and sizes, documented honestly).
 
 **Manifests:** same framing (`K_enc`/`K_mac`, manifest nonce above),
-applied to the whole file after the common header; `flags` bit 0 of
+with the manifest keys, applied to the whole file after the common header; `flags` bit 0 of
 the common header set = body is encrypted.
 
 **WRAPPED_KEY** (the `0x8014` tag's content, 60 bytes): `nonce_wrap:12

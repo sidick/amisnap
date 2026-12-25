@@ -22,9 +22,12 @@ static void subkey(const uint8_t *parent, size_t parentlen,
 void amisnap_repo_derive_subkeys(const uint8_t key[AMISNAP_REPO_KEY_SIZE],
                                   amisnap_repo_subkeys *out)
 {
-    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-enc-v1", out->enc);
-    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-mac-v1", out->mac);
-    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-nonce-v1", out->nonce);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-enc-v1", out->object.enc);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-mac-v1", out->object.mac);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-object-nonce-v1", out->object.nonce);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-manifest-enc-v1", out->manifest.enc);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-manifest-mac-v1", out->manifest.mac);
+    subkey(key, AMISNAP_REPO_KEY_SIZE, "AmiSnap-manifest-nonce-v1", out->manifest.nonce);
 }
 
 void amisnap_repo_object_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE],
@@ -40,13 +43,14 @@ void amisnap_repo_object_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE]
 }
 
 void amisnap_repo_manifest_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE],
-                                  const uint8_t *snapid, size_t snapid_len,
+                                  const uint8_t end_hash[32], const uint8_t snapid[16],
                                   uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE])
 {
     uint8_t full[32];
     amisnap_blake2s_ctx ctx;
     amisnap_blake2s_init_key(&ctx, 32, subkey_nonce, AMISNAP_REPO_KEY_SIZE);
-    amisnap_blake2s_update(&ctx, snapid, snapid_len);
+    amisnap_blake2s_update(&ctx, end_hash, 32);
+    amisnap_blake2s_update(&ctx, snapid, 16);
     amisnap_blake2s_final(&ctx, full);
     memcpy(nonce_out, full, AMISNAP_REPO_NONCE_SIZE);
 }
@@ -74,7 +78,7 @@ static int ct_eq(const uint8_t *a, const uint8_t *b, size_t n)
     return diff == 0;
 }
 
-void amisnap_repo_encrypt_frame(const amisnap_repo_subkeys *sk,
+void amisnap_repo_encrypt_frame(const amisnap_repo_keyset *sk,
                                  const uint8_t nonce[AMISNAP_REPO_NONCE_SIZE],
                                  const uint8_t *plaintext, size_t len,
                                  uint8_t *out)
@@ -87,7 +91,7 @@ void amisnap_repo_encrypt_frame(const amisnap_repo_subkeys *sk,
     mac16(sk->mac, nonce, ct, len, mac);
 }
 
-int amisnap_repo_decrypt_frame(const amisnap_repo_subkeys *sk,
+int amisnap_repo_decrypt_frame(const amisnap_repo_keyset *sk,
                                 const uint8_t *frame, size_t framelen,
                                 uint8_t *plaintext_out)
 {
@@ -122,7 +126,7 @@ void amisnap_repo_wrap_key(const uint8_t k_wrap[AMISNAP_REPO_KEY_SIZE],
     subkey(k_wrap, AMISNAP_REPO_KEY_SIZE, "AmiSnap-wrap-mac-v1", mac);
 
     {
-        amisnap_repo_subkeys sk;
+        amisnap_repo_keyset sk;
         memcpy(sk.enc, enc, 32);
         memcpy(sk.mac, mac, 32);
         /* K_nonce unused on this path (the nonce is caller-supplied). */
@@ -147,7 +151,7 @@ int amisnap_repo_unwrap_key(const uint8_t k_wrap[AMISNAP_REPO_KEY_SIZE],
     subkey(k_wrap, AMISNAP_REPO_KEY_SIZE, "AmiSnap-wrap-mac-v1", mac);
 
     {
-        amisnap_repo_subkeys sk;
+        amisnap_repo_keyset sk;
         memcpy(sk.enc, enc, 32);
         memcpy(sk.mac, mac, 32);
         memset(sk.nonce, 0, 32);

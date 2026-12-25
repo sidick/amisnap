@@ -62,6 +62,7 @@ typedef struct {
 typedef struct {
     amisnap_buf body;   /* accumulates records after the common header */
     size_t entry_count;
+    uint8_t end_hash[32]; /* set by amisnap_manifest_writer_finish() */
     int have_snap;
     int error;          /* sticky: once non-zero, further calls are no-ops
                           * that return it unchanged; amisnap_manifest_
@@ -90,8 +91,15 @@ int amisnap_manifest_writer_entry(amisnap_manifest_writer *w, const amisnap_entr
  * count + a BLAKE2s-256 self-hash over everything before it) into a
  * fresh buffer at *out (caller owns it: amisnap_buf_free() when done).
  * Returns AMISNAP_ERR_MISSING_FIELD if amisnap_manifest_writer_snap()
- * was never called, or propagates any earlier latched failure. */
-int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, amisnap_buf *out);
+ * was never called, or propagates any earlier latched failure.
+ * `snapid` (16 characters) goes into END_SNAPID. */
+int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, const char *snapid,
+                                    amisnap_buf *out);
+
+/* Returns AMISNAP_OK if the manifest's END_SNAPID is `snapid`,
+ * AMISNAP_ERR_MISSING_FIELD if it has none, AMISNAP_ERR_MALFORMED if it
+ * is another. Checks nothing else. */
+int amisnap_manifest_check_snapid(const uint8_t *data, size_t len, const char *snapid);
 
 /* --- Reader (visitor) --- */
 

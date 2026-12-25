@@ -23,6 +23,7 @@
 
 #define TAG_END_COUNT 0x8050u
 #define TAG_END_HASH  0x8051u
+#define TAG_END_SNAPID 0x8052u
 
 /* ---------------------------------------------------------------- writer */
 
@@ -157,9 +158,10 @@ int amisnap_manifest_writer_entry(amisnap_manifest_writer *w, const amisnap_entr
     return AMISNAP_OK;
 }
 
-int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, amisnap_buf *out)
+int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, const char *snapid,
+                                    amisnap_buf *out)
 {
-    uint8_t countbuf[4], hashbuf[32];
+    uint8_t countbuf[4];
     amisnap_buf endbody;
     int rc;
 
@@ -174,13 +176,15 @@ int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, amisnap_buf *out)
 
     /* Hash covers exactly [header .. body], everything written to
      * `out` so far -- REC_END hasn't been appended yet. */
-    amisnap_blake2s256(out->data, out->len, hashbuf);
+    amisnap_blake2s256(out->data, out->len, w->end_hash);
     amisnap_put_be32(countbuf, (uint32_t)w->entry_count);
 
     amisnap_buf_init(&endbody);
     rc = amisnap_buf_field(&endbody, TAG_END_COUNT, countbuf, sizeof(countbuf));
     if (rc == AMISNAP_OK)
-        rc = amisnap_buf_field(&endbody, TAG_END_HASH, hashbuf, sizeof(hashbuf));
+        rc = amisnap_buf_field(&endbody, TAG_END_HASH, w->end_hash, sizeof(w->end_hash));
+    if (rc == AMISNAP_OK)
+        rc = amisnap_buf_field(&endbody, TAG_END_SNAPID, snapid, 16);
     if (rc == AMISNAP_OK)
         rc = amisnap_buf_field(out, REC_END_TAG, endbody.data, endbody.len);
     amisnap_buf_free(&endbody);
@@ -308,6 +312,9 @@ static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, ui
             if (flen != 32) return AMISNAP_ERR_MALFORMED;
             memcpy(hash, fval, 32);
             have_hash = 1;
+        } else if (tag == TAG_END_SNAPID) {
+            /* checked by amisnap_manifest_check_snapid(), which knows the name */
+            if (flen != 16) return AMISNAP_ERR_MALFORMED;
         } else if (tag & AMISNAP_TAG_CRITICAL) {
             return AMISNAP_ERR_CRITICAL_TAG;
         }
@@ -427,4 +434,28 @@ int amisnap_manifest_decode(const uint8_t *data, size_t len, const amisnap_manif
 out:
     free(scratch);
     return rc;
+}
+
+int amisnap_manifest_check_snapid(const uint8_t *data, size_t len, const char *snapid)
+{
+    amisnap_cursor c, end;
+    uint16_t flags, tag;
+    const uint8_t *val;
+    size_t body_start, vlen;
+    int rc;
+
+    rc = amisnap_read_header(data, len, AMISNAP_FTYPE_MANIFEST, &flags, &body_start);
+    if (rc != AMISNAP_OK) return rc;
+
+    amisnap_cursor_init(&c, data + body_start, len - body_start);
+    while ((rc = amisnap_cursor_field(&c, &tag, &val, &vlen)) == 1) {
+        if (tag != REC_END_TAG) continue;
+        amisnap_cursor_init(&end, val, vlen);
+        while ((rc = amisnap_cursor_field(&end, &tag, &val, &vlen)) == 1)
+            if (tag == TAG_END_SNAPID)
+                return vlen == 16 && memcmp(val, snapid, 16) == 0 ? AMISNAP_OK
+                                                                  : AMISNAP_ERR_MALFORMED;
+        break;
+    }
+    return rc < 0 ? rc : AMISNAP_ERR_MISSING_FIELD;
 }

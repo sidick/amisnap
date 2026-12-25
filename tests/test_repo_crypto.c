@@ -32,29 +32,35 @@ void run_repo_crypto_tests(void)
     for (i = 0; i < 32; i++) key[i] = (uint8_t)i;
     amisnap_repo_derive_subkeys(key, &sk);
 
-    TEST_CHECK(hex_eq(sk.enc, 32,
+    TEST_CHECK(hex_eq(sk.object.enc, 32,
         "832459ccc2d8e5207eb0be063219ac6a86cd7d8155ad603d57033bccb7e51b75"));
-    TEST_CHECK(hex_eq(sk.mac, 32,
+    TEST_CHECK(hex_eq(sk.object.mac, 32,
         "92e2f5939e6f6af615d760dc0e704c8ef81657e55eeb675177af6e9803111fdc"));
-    TEST_CHECK(hex_eq(sk.nonce, 32,
+    TEST_CHECK(hex_eq(sk.object.nonce, 32,
         "6c1a4020b8dc8d39c1ab9a3f3aecfd166087d1f9cd8c8b74ab493795984285c3"));
 
     /* Object nonce, derived from a stand-in content hash (32..63 ramp). */
     {
         uint8_t content_hash[32], nonce[AMISNAP_REPO_NONCE_SIZE];
         for (i = 0; i < 32; i++) content_hash[i] = (uint8_t)(32 + i);
-        amisnap_repo_object_nonce(sk.nonce, content_hash, nonce);
+        amisnap_repo_object_nonce(sk.object.nonce, content_hash, nonce);
         TEST_CHECK(hex_eq(nonce, AMISNAP_REPO_NONCE_SIZE, "95f097ae24a6bd1838905868"));
     }
 
-    /* Manifest nonce, derived from a snapid. */
+    TEST_CHECK(hex_eq(sk.manifest.enc, 32,
+        "adfcba9344c29fd79b8e7ff3e048a2d008d1901e0dbece285faf43512e169492"));
+    TEST_CHECK(hex_eq(sk.manifest.mac, 32,
+        "fa75d330dec7880f3fab94fc72ab9ea4860664f179f70f0e635aae3c35651984"));
+    TEST_CHECK(hex_eq(sk.manifest.nonce, 32,
+        "53fea480a849c9708647829e04974e0acbffdbdc5bbcca11edf3eb79d19bde40"));
+
+    /* Manifest nonce, from a stand-in END_HASH (32..63 ramp) and a snapid. */
     {
-        uint8_t nonce[AMISNAP_REPO_NONCE_SIZE];
-        static const uint8_t snapid[16] = {
-            '0','0','0','0','4','2','6','8','0','2','5','8','0','0','0','a'
-        };
-        amisnap_repo_manifest_nonce(sk.nonce, snapid, 16, nonce);
-        TEST_CHECK(hex_eq(nonce, AMISNAP_REPO_NONCE_SIZE, "355ef61b0c6d595b2cf1f426"));
+        uint8_t end_hash[32], nonce[AMISNAP_REPO_NONCE_SIZE];
+        for (i = 0; i < 32; i++) end_hash[i] = (uint8_t)(32 + i);
+        amisnap_repo_manifest_nonce(sk.manifest.nonce, end_hash,
+                                    (const uint8_t *)"000042680258000a", nonce);
+        TEST_CHECK(hex_eq(nonce, AMISNAP_REPO_NONCE_SIZE, "bfac771b3188128a8bcc7475"));
     }
 
     /* Object frame: encrypt, compare to the independently-computed frame,
@@ -69,19 +75,19 @@ void run_repo_crypto_tests(void)
         size_t framelen = AMISNAP_REPO_NONCE_SIZE + len + AMISNAP_REPO_MAC_SIZE;
 
         for (i = 0; i < 32; i++) content_hash[i] = (uint8_t)(32 + i);
-        amisnap_repo_object_nonce(sk.nonce, content_hash, nonce);
+        amisnap_repo_object_nonce(sk.object.nonce, content_hash, nonce);
 
-        amisnap_repo_encrypt_frame(&sk, nonce, (const uint8_t *)PLAINTEXT, len, frame);
+        amisnap_repo_encrypt_frame(&sk.object, nonce, (const uint8_t *)PLAINTEXT, len, frame);
         TEST_CHECK(hex_eq(frame, framelen,
             "95f097ae24a6bd18389058685d0f0156d5206f6ec8b2dbc6e3acd6028dd4f3f9"
             "9c4a0ad125f228a0ae226ecc421d1572c5850ac9266f5de057c7bd39"));
 
-        TEST_CHECK(amisnap_repo_decrypt_frame(&sk, frame, framelen, back) == AMISNAP_OK);
+        TEST_CHECK(amisnap_repo_decrypt_frame(&sk.object, frame, framelen, back) == AMISNAP_OK);
         TEST_CHECK(memcmp(back, PLAINTEXT, len) == 0);
 
         /* Tamper with one ciphertext byte: decrypt must fail closed. */
         frame[AMISNAP_REPO_NONCE_SIZE] ^= 0x01;
-        TEST_CHECK(amisnap_repo_decrypt_frame(&sk, frame, framelen, back)
+        TEST_CHECK(amisnap_repo_decrypt_frame(&sk.object, frame, framelen, back)
                    == AMISNAP_ERR_HASH_MISMATCH);
     }
 

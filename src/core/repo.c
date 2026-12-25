@@ -143,8 +143,8 @@ static int write_object(const amisnap_repo_writer *rw,
              * -- see amisnap_repo_object_nonce's own doc comment for why
              * that distinction is the whole point. */
             amisnap_blake2s256(body, bodylen, body_hash);
-            amisnap_repo_object_nonce(subkeys->nonce, body_hash, nonce);
-            amisnap_repo_encrypt_frame(subkeys, nonce, (const uint8_t *)body, bodylen, frame);
+            amisnap_repo_object_nonce(subkeys->object.nonce, body_hash, nonce);
+            amisnap_repo_encrypt_frame(&subkeys->object, nonce, (const uint8_t *)body, bodylen, frame);
             rc = amisnap_backend_put(be, key, frame, framelen);
             free(frame);
         } else {
@@ -296,21 +296,20 @@ int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17])
     if (!rw->have_snap)
         return AMISNAP_ERR_MISSING_FIELD;
 
-    rc = amisnap_manifest_writer_finish(&rw->mw, &manifest_bytes);
-    if (rc != AMISNAP_OK) return rc;
-
     /* Snapids must sort in commit order: "latest" (RESTORE's default, the
      * incremental base) and retention both go by it. So if the clock is
      * at or behind the newest snapshot -- same tick, or an Amiga whose
      * clock was reset -- take the id just after that one (format.md
      * "Snapshot commit protocol"). REC_SNAP keeps the clock's own time. */
     rc = amisnap_repo_list_snapshots(rw->be, latest_snapid_cb, latest);
-    if (rc != AMISNAP_OK) { amisnap_buf_free(&manifest_bytes); return rc; }
+    if (rc != AMISNAP_OK) return rc;
     amisnap_repo_snapid_encode(rw->snap_days, (uint16_t)rw->snap_mins, (uint16_t)rw->snap_ticks, snapid);
     if (strcmp(snapid, latest) <= 0) {
         memcpy(snapid, latest, 17);
-        if (!snapid_increment(snapid)) { amisnap_buf_free(&manifest_bytes); return AMISNAP_ERR_MALFORMED; }
+        if (!snapid_increment(snapid)) return AMISNAP_ERR_MALFORMED;
     }
+    rc = amisnap_manifest_writer_finish(&rw->mw, snapid, &manifest_bytes);
+    if (rc != AMISNAP_OK) return rc;
     snprintf(key, SNAPID_KEY_LEN, "snapshots/%s.mf", snapid);
 
     if (rw->subkeys) {
@@ -325,8 +324,9 @@ int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17])
 
         if (!frame) { amisnap_buf_free(&manifest_bytes); return AMISNAP_ERR_NOMEM; }
 
-        amisnap_repo_manifest_nonce(rw->subkeys->nonce, (const uint8_t *)snapid, 16, nonce);
-        amisnap_repo_encrypt_frame(rw->subkeys, nonce, manifest_bytes.data + 8, plainlen, frame);
+        amisnap_repo_manifest_nonce(rw->subkeys->manifest.nonce, rw->mw.end_hash,
+                                    (const uint8_t *)snapid, nonce);
+        amisnap_repo_encrypt_frame(&rw->subkeys->manifest, nonce, manifest_bytes.data + 8, plainlen, frame);
         amisnap_buf_free(&manifest_bytes);
 
         amisnap_buf_init(&encrypted);
@@ -451,7 +451,7 @@ int amisnap_repo_fetch_object(amisnap_backend *repo, const amisnap_repo_subkeys 
         body = (uint8_t *)malloc(bodylen ? bodylen : 1);
         if (!body) { amisnap_buf_free(&raw); return AMISNAP_ERR_NOMEM; }
 
-        rc = amisnap_repo_decrypt_frame(subkeys, raw.data, raw.len, body);
+        rc = amisnap_repo_decrypt_frame(&subkeys->object, raw.data, raw.len, body);
         amisnap_buf_free(&raw);
         if (rc != AMISNAP_OK) { free(body); return rc; }
 
@@ -509,25 +509,14 @@ int amisnap_repo_open_manifest(const amisnap_repo_subkeys *subkeys, const char *
         size_t framelen = rawlen - body_start;
         size_t plainlen;
         uint8_t *plain;
-        uint8_t expect_nonce[AMISNAP_REPO_NONCE_SIZE];
 
         if (framelen < AMISNAP_REPO_NONCE_SIZE + AMISNAP_REPO_MAC_SIZE) return AMISNAP_ERR_MALFORMED;
         plainlen = framelen - AMISNAP_REPO_NONCE_SIZE - AMISNAP_REPO_MAC_SIZE;
 
-        /* format.md's nonce discipline ties the manifest nonce
-         * deterministically to its own snapid -- a mismatch here means
-         * this manifest wasn't produced the way this repository's own
-         * writer produces them (protocol violation, not just a MAC
-         * failure the decrypt below would already have caught on its
-         * own since the MAC covers the nonce too). */
-        amisnap_repo_manifest_nonce(subkeys->nonce, (const uint8_t *)snapid, 16, expect_nonce);
-        if (memcmp(raw + body_start, expect_nonce, AMISNAP_REPO_NONCE_SIZE) != 0)
-            return AMISNAP_ERR_MALFORMED;
-
         plain = (uint8_t *)malloc(plainlen ? plainlen : 1);
         if (!plain) return AMISNAP_ERR_NOMEM;
 
-        rc = amisnap_repo_decrypt_frame(subkeys, raw + body_start, framelen, plain);
+        rc = amisnap_repo_decrypt_frame(&subkeys->manifest, raw + body_start, framelen, plain);
         if (rc != AMISNAP_OK) { free(plain); return rc; }
 
         amisnap_buf_init(plaintext_out);
@@ -535,6 +524,10 @@ int amisnap_repo_open_manifest(const amisnap_repo_subkeys *subkeys, const char *
         if (rc == AMISNAP_OK)
             rc = amisnap_buf_bytes(plaintext_out, plain, plainlen);
         free(plain);
+        /* The MAC proves the manifest is genuine, not that it is this
+         * one: refuse another snapshot's put in its place. */
+        if (rc == AMISNAP_OK)
+            rc = amisnap_manifest_check_snapid(plaintext_out->data, plaintext_out->len, snapid);
         if (rc != AMISNAP_OK) { amisnap_buf_free(plaintext_out); return rc; }
         return AMISNAP_OK;
     }

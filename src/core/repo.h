@@ -74,10 +74,8 @@ int amisnap_repo_fetch_object(amisnap_backend *repo, const amisnap_repo_subkeys 
  * ... Manifests"). `subkeys` may be NULL only if the manifest turns
  * out not to be encrypted; a NULL `subkeys` against an encrypted
  * manifest returns AMISNAP_ERR_MISSING_FIELD. `snapid` (the
- * manifest's own 16-hex-character identifier, no NUL required beyond
- * that -- see docs/format.md "Nonce discipline" for why the decrypt
- * nonce is derived from it rather than stored) is only read when
- * decryption is actually needed. The returned buffer always has
+ * 16 characters of the manifest's own file name) must match the one inside
+ * an encrypted manifest, else AMISNAP_ERR_MALFORMED. The returned buffer always has
  * flags=0 in its own 8-byte header regardless of whether decryption
  * happened, so amisnap_manifest_decode() and everything built on it
  * never need to know CIPHER was involved. */

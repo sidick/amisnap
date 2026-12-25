@@ -8,8 +8,8 @@
  * Deliberately has no dependency on any RNG: every key/nonce this file
  * touches is either passed in by the caller (the repository key,
  * already generated with real entropy at init -- see
- * src/amiga/entropy.h) or derived deterministically from data that is
- * already unique by construction (see the nonce functions below). This
+ * src/amiga/entropy.h) or derived from the very bytes being encrypted,
+ * so that it repeats only if they do (see the nonce functions below). This
  * keeps repo_crypto.c fully portable and host-testable, same as every
  * other src/core/ module -- randomness stays an Amiga-side concern.
  */
@@ -26,14 +26,21 @@
 #define AMISNAP_WRAPPED_KEY_SIZE  60
 
 typedef struct {
-    uint8_t enc[AMISNAP_REPO_KEY_SIZE];    /* K_enc: object/manifest ChaCha20 key */
-    uint8_t mac[AMISNAP_REPO_KEY_SIZE];    /* K_mac: object/manifest MAC key */
-    uint8_t nonce[AMISNAP_REPO_KEY_SIZE];  /* K_nonce: deterministic nonce derivation key */
+    uint8_t enc[AMISNAP_REPO_KEY_SIZE];    /* ChaCha20 key */
+    uint8_t mac[AMISNAP_REPO_KEY_SIZE];    /* MAC key */
+    uint8_t nonce[AMISNAP_REPO_KEY_SIZE];  /* nonce derivation key */
+} amisnap_repo_keyset;
+
+/* Objects and manifests use the same frame, so they need separate keys:
+ * with shared ones, a backed-up file's object would pass as an
+ * authentic manifest. */
+typedef struct {
+    amisnap_repo_keyset object;
+    amisnap_repo_keyset manifest;
 } amisnap_repo_subkeys;
 
-/* Derives K_enc/K_mac/K_nonce from the repository key K via
- * domain-separated keyed BLAKE2s-256 (docs/format.md "Subkey
- * derivation"). */
+/* Derives every subkey from the repository key K via domain-separated
+ * keyed BLAKE2s-256 (docs/format.md "Subkey derivation"). */
 void amisnap_repo_derive_subkeys(const uint8_t key[AMISNAP_REPO_KEY_SIZE],
                                   amisnap_repo_subkeys *out);
 
@@ -60,13 +67,13 @@ void amisnap_repo_object_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE]
                                 const uint8_t content_hash[32],
                                 uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE]);
 
-/* Manifest nonce = first 12 bytes of keyed-BLAKE2s-256(key=K_nonce,
- * message=snapid), snapid being the manifest's own 16-hex-character
- * identifier (docs/format.md "Layout"), unique per manifest by
- * construction. `snapid` need not be NUL-terminated; `snapid_len` is
- * normally 16. */
+/* Manifest nonce = first 12 bytes of keyed-BLAKE2s-256(key=manifest nonce
+ * key, message=END_HASH || snapid). Those two decide every byte of the
+ * manifest, so the nonce repeats only if the whole plaintext does. The
+ * snapid alone is not enough: delete the newest snapshot while the clock
+ * is behind, and the next one gets the same id. */
 void amisnap_repo_manifest_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE],
-                                  const uint8_t *snapid, size_t snapid_len,
+                                  const uint8_t end_hash[32], const uint8_t snapid[16],
                                   uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE]);
 
 /* Encrypts `plaintext`/`len` into `out` (caller-allocated, must hold at
@@ -75,7 +82,7 @@ void amisnap_repo_manifest_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZ
  * bytes of keyed-BLAKE2s-256(key=K_mac, nonce || ciphertext). `nonce`
  * is caller-supplied (from amisnap_repo_object_nonce/manifest_nonce
  * above) so callers control which derivation applies. */
-void amisnap_repo_encrypt_frame(const amisnap_repo_subkeys *sk,
+void amisnap_repo_encrypt_frame(const amisnap_repo_keyset *sk,
                                  const uint8_t nonce[AMISNAP_REPO_NONCE_SIZE],
                                  const uint8_t *plaintext, size_t len,
                                  uint8_t *out);
@@ -89,7 +96,7 @@ void amisnap_repo_encrypt_frame(const amisnap_repo_subkeys *sk,
  * this path, format.md's "verify is a first-class command" principle
  * applies to encrypted repositories too), or AMISNAP_ERR_MALFORMED if
  * framelen is too short to even contain a nonce+mac. */
-int amisnap_repo_decrypt_frame(const amisnap_repo_subkeys *sk,
+int amisnap_repo_decrypt_frame(const amisnap_repo_keyset *sk,
                                 const uint8_t *frame, size_t framelen,
                                 uint8_t *plaintext_out);
 
