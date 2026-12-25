@@ -639,9 +639,16 @@ typedef struct {
  * only means the NEXT run won't get the fast-path speed-up for this
  * one file and will fall back to a full read+hash, which is always
  * correct, just slower. Not worth failing an otherwise-successful
- * backup over. */
+ * backup over.
+ *
+ * Skipped when the scan already saw the bit set, which is always so for
+ * an unchanged file: the write would cost a filesystem round trip per
+ * file for nothing, and if the file was modified since the scan it
+ * would re-set the bit that write just cleared, hiding the change. */
 static void mark_backed_up(const char *path, uint32_t prot)
 {
+    if (prot & AMISNAP_FIBF_ARCHIVE)
+        return;
     SetProtection((STRPTR)path, (LONG)(prot | AMISNAP_FIBF_ARCHIVE));
 }
 
