@@ -10,15 +10,20 @@
  * any code, not assumed from memory. Real execution against a live
  * filesystem is still unverified pending item 7's on-target harness.
  *
- * Two honest, explicit, tracked gaps, not silently dropped:
+ * Links, as tried on Kickstart 3.1's FFS and OFS:
  *
- * - Soft/hard links (ST_SOFTLINK/ST_LINKDIR/ST_LINKFILE) are detected
- *   but not captured as entries -- format.md requires E_LINK (the
- *   real link target) for those types, and reading it needs
- *   ReadLink()'s msgport-level packet contract (softlinks) or
- *   filesystem-specific hard-link source resolution (hardlinks),
- *   neither implemented yet. Counted in result->links_skipped,
- *   symmetric with restore.c's own links_skipped.
+ * - A soft link is emitted with the text ReadLink() returns for it.
+ * - A hard link is emitted with its target's path relative to the root:
+ *   NameFromLock() on the link gives the target's own path.
+ * - A hard link to a file that this scan won't emit (outside the root, or
+ *   excluded), or that the filesystem won't name, is emitted as an
+ *   ordinary file, so that its contents are saved.
+ * - The same for a directory is skipped: following it could go round in
+ *   circles.
+ * - RAM: doesn't tell hard links apart from files and directories.
+ *
+ * One known gap:
+ *
  * - Owner capture (ED_OWNER) is V39; on V37 (our floor) it is
  *   unavailable. This degrades via exall.h's own documented contract
  *   (request ED_OWNER, retry with ED_COMMENT on ERROR_BAD_NUMBER) --
@@ -59,7 +64,9 @@ typedef struct {
 typedef struct {
     size_t dirs_seen;
     size_t files_seen;
-    size_t links_skipped;  /* see this header's own note above */
+    size_t links_seen;     /* emitted as links */
+    size_t links_as_files; /* hard links emitted as files; also in files_seen */
+    size_t links_skipped;  /* could not be read, or see this header's note above */
     size_t dirs_excluded;  /* matched an exclude.h pattern -- not walked, not emitted */
     size_t files_excluded; /* matched an exclude.h pattern -- not emitted */
     size_t dirs_failed;    /* Lock() failed recursing into a child directory already
@@ -85,6 +92,9 @@ typedef struct {
      * already emitted via on_entry, could not be read; `ioerr` is why.
      * Counted in dirs_failed either way. */
     int (*on_dir_failed)(void *user, const char *path, size_t path_len, long ioerr);
+    /* Optional: the link at `path` is not emitted. `ioerr` is why, or 0
+     * for a hard link to a directory that this scan won't emit. */
+    int (*on_link_skipped)(void *user, const char *path, size_t path_len, long ioerr);
 } amisnap_scan_visitor;
 
 /* Info()'s id_DiskType for the volume holding `root_path`, e.g. "DOS\7"

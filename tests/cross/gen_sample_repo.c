@@ -211,6 +211,29 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* Links; the first hard one comes before what it links to. */
+    {
+        static const struct { const char *path, *target; uint8_t type; } links[] = {
+            { "Copy", "Docs/notes.txt", AMISNAP_ETYPE_HARDLINK },
+            { "Drawer", "Docs", AMISNAP_ETYPE_HARDLINK },
+            { "Soft", "/Docs", AMISNAP_ETYPE_SOFTLINK }
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+            memset(&e, 0, sizeof(e));
+            e.path = (const uint8_t *)links[i].path; e.path_len = strlen(links[i].path);
+            e.link = (const uint8_t *)links[i].target; e.link_len = strlen(links[i].target);
+            e.has_link = 1;
+            e.type = links[i].type;
+            e.date_days = 17000;
+            if (amisnap_repo_writer_entry(&rw, &e) != AMISNAP_OK) {
+                fprintf(stderr, "gen_sample_repo: link entry failed\n");
+                return 1;
+            }
+        }
+    }
+
     /* readme.txt: archive bit, comment, owner -- exercises every
      * optional REC_ENTRY field at once. */
     memset(&e, 0, sizeof(e));

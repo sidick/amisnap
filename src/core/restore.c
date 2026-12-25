@@ -22,7 +22,16 @@ typedef struct {
     const amisnap_restore_options *opts;
     amisnap_restore_result *result;
     open_dir *dirs; /* innermost first */
+    enum { PASS_CHECK, PASS_WRITE, PASS_LINKS } pass;
+    size_t links;       /* to be made, as counted by PASS_CHECK */
+    uint8_t *link_path; /* the last link PASS_CHECK saw */
+    size_t link_path_len;
 } restore_ctx;
+
+static int is_link(const amisnap_entry_meta *entry)
+{
+    return entry->type == AMISNAP_ETYPE_SOFTLINK || entry->type == AMISNAP_ETYPE_HARDLINK;
+}
 
 static int path_in_subtree(const uint8_t *path, size_t path_len,
                             const uint8_t *prefix, size_t prefix_len)
@@ -190,11 +199,14 @@ static int open_dir_push(restore_ctx *rc, const amisnap_entry_meta *entry)
  */
 static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
 {
+    /* Making a link changes the directory it is in, too. */
+    int links_to_come = rc->pass == PASS_WRITE && rc->links > 0;
+
     while (rc->dirs) {
         open_dir *d = rc->dirs;
 
         if (path && path_in_subtree(path, path_len, d->entry.path, d->entry.path_len)) return;
-        apply_metadata(rc, &d->entry);
+        if (!links_to_come) apply_metadata(rc, &d->entry);
         rc->dirs = d->parent;
         free(d);
     }
@@ -208,6 +220,11 @@ static int check_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
     int status;
 
     if (!entry_path_is_safe(entry->path, entry->path_len)) return AMISNAP_ERR_UNSAFE_PATH;
+    if (is_link(entry)) {
+        if (entry->type == AMISNAP_ETYPE_HARDLINK && !entry_path_is_safe(entry->link, entry->link_len))
+            return AMISNAP_ERR_UNSAFE_PATH;
+        if (rc->opts && rc->opts->make_link) rc->links++;
+    }
     status = path_to_key(entry->path, entry->path_len, key);
 
     for (i = 0; status == AMISNAP_OK && i < entry->content_count; i++) {
@@ -219,6 +236,33 @@ static int check_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
     return status;
 }
 
+/* Entries come right after what they are in, so one inside a link is always
+ * found here. Only a forged manifest has any: restored twice to the same
+ * place, it would be written wherever the first run's link leads. */
+static int check_not_in_link(restore_ctx *rc, const amisnap_entry_meta *entry)
+{
+    if (rc->link_path && path_in_subtree(entry->path, entry->path_len, rc->link_path, rc->link_path_len))
+        return AMISNAP_ERR_UNSAFE_PATH;
+    if (!is_link(entry) || entry->path_len == 0) return AMISNAP_OK;
+    free(rc->link_path);
+    rc->link_path = (uint8_t *)malloc(entry->path_len);
+    if (!rc->link_path) return AMISNAP_ERR_NOMEM;
+    memcpy(rc->link_path, entry->path, entry->path_len);
+    rc->link_path_len = entry->path_len;
+    return AMISNAP_OK;
+}
+
+static int link_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
+{
+    close_dirs(rc, entry->path, entry->path_len);
+    if (entry->type == AMISNAP_ETYPE_DIR) return open_dir_push(rc, entry);
+    if (is_link(entry)) {
+        if (rc->opts->make_link(rc->opts->user, entry)) rc->result->links_made++;
+        else rc->result->links_skipped++;
+    }
+    return AMISNAP_OK;
+}
+
 static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
     char key[RESTORE_PATH_BUF_LEN];
@@ -227,6 +271,10 @@ static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
     if (status != AMISNAP_OK) return status;
     close_dirs(rc, entry->path, entry->path_len);
 
+    if (is_link(entry)) {
+        if (rc->links == 0) rc->result->links_skipped++;
+        return AMISNAP_OK;
+    }
     if (entry->type == AMISNAP_ETYPE_DIR) {
         status = amisnap_backend_mkcol(rc->dest, key);
         if (status != AMISNAP_OK) return status;
@@ -234,6 +282,8 @@ static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
         return open_dir_push(rc, entry);
     }
     status = restore_file(rc, entry, key);
+    if (status != AMISNAP_OK && rc->opts && rc->opts->unprotect && rc->opts->unprotect(rc->opts->user, entry))
+        status = restore_file(rc, entry, key);
     if (status == AMISNAP_OK) apply_metadata(rc, entry);
     return status;
 }
@@ -243,7 +293,6 @@ static int restore_pass(restore_ctx *rc, const char *snapid, amisnap_manifest_pi
     const amisnap_restore_options *opts = rc->opts;
     amisnap_repo_manifest m;
     amisnap_manifest_record rec;
-    int writing = pins->compare;
     int status = amisnap_repo_manifest_begin_pinned(&m, rc->repo, rc->subkeys, snapid, pins);
 
     if (status != AMISNAP_OK) return status;
@@ -255,17 +304,15 @@ static int restore_pass(restore_ctx *rc, const char *snapid, amisnap_manifest_pi
             status = AMISNAP_ERR_ABORTED;
             break;
         }
+        if (rc->pass == PASS_CHECK && (status = check_not_in_link(rc, entry)) != AMISNAP_OK) break;
         if (opts && !path_in_subtree(entry->path, entry->path_len,
                                       opts->subtree_prefix, opts->subtree_prefix_len)) {
-            if (writing) rc->result->entries_skipped++;
+            if (rc->pass == PASS_WRITE) rc->result->entries_skipped++;
             continue;
         }
-        if (entry->type == AMISNAP_ETYPE_SOFTLINK || entry->type == AMISNAP_ETYPE_HARDLINK) {
-            /* Honest gap -- see restore.h's own header comment. */
-            if (writing) rc->result->links_skipped++;
-            continue;
-        }
-        status = writing ? restore_entry(rc, entry) : check_entry(rc, entry);
+        status = rc->pass == PASS_CHECK ? check_entry(rc, entry)
+               : rc->pass == PASS_WRITE ? restore_entry(rc, entry)
+                                        : link_entry(rc, entry);
         if (status != AMISNAP_OK) break;
     }
     amisnap_repo_manifest_end(&m);
@@ -293,8 +340,10 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
     rc.result = result;
 
     status = restore_pass(&rc, snapid, &pins);
+    free(rc.link_path);
     if (status == AMISNAP_OK) {
         pins.compare = 1;
+        rc.pass = PASS_WRITE;
         /* Not "tmp": the snapshot may have something of that name. Gone
          * again before the root gets its datestamp, which that changes. */
         dest->staging = AMISNAP_RESTORE_STAGING;
@@ -303,6 +352,11 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
         dest->staging = staging;
     }
     if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
+    if (status == AMISNAP_OK && rc.links > 0) {
+        rc.pass = PASS_LINKS;
+        status = restore_pass(&rc, snapid, &pins);
+        if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
+    }
 
     while (rc.dirs) {
         open_dir *d = rc.dirs;

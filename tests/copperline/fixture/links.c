@@ -1,0 +1,143 @@
+/* links.c -- test-only fixture for soft and hard links.
+ *
+ * `links MAKE`          makes Source:Links/ with every kind of link
+ * `links SPOIL <root>`  puts plain files where two of the restored links are
+ * `links SPOIL <root> WIPE`  deletes it all again: xdftool can't read soft links
+ * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
+ *
+ * Never shipped -- same convention as this repo's own stage.c.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <proto/dos.h>
+
+static void put(const char *path, const char *text)
+{
+    BPTR f = Open((STRPTR)path, MODE_NEWFILE);
+    if (f) { Write(f, (APTR)text, (LONG)strlen(text)); Close(f); }
+}
+
+static void drawer(const char *path)
+{
+    BPTR l = CreateDir((STRPTR)path);
+    if (l) UnLock(l);
+}
+
+static void hard(const char *path, const char *target)
+{
+    BPTR l = Lock((STRPTR)target, ACCESS_READ);
+    if (!l || !MakeLink((STRPTR)path, (LONG)l, LINK_HARD)) printf("no hard link %s\n", path);
+    if (l) UnLock(l);
+}
+
+static void date(const char *path, LONG days)
+{
+    struct DateStamp d;
+    d.ds_Days = days; d.ds_Minute = 2; d.ds_Tick = 3;
+    SetFileDate((STRPTR)path, &d);
+}
+
+static void soft(const char *path, const char *target)
+{
+    if (!MakeLink((STRPTR)path, (LONG)target, LINK_SOFT)) printf("no soft link %s\n", path);
+}
+
+static void make(void)
+{
+    drawer("Source:Links");
+    drawer("Source:Links/D");
+    drawer("Source:Links/E");
+    drawer("Source:Links/Skip");
+    put("Source:Links/D/orig", "linked contents");
+    SetComment((STRPTR)"Source:Links/D/orig", (STRPTR)"the original");
+    put("Source:Links/Skip/x", "excluded target");
+    /* "A" sorts before what it links to. */
+    hard("Source:Links/A", "Source:Links/D/orig");
+    hard("Source:Links/E/hard", "Source:Links/D/orig");
+    hard("Source:Links/harddir", "Source:Links/D");
+    hard("Source:Links/outside", "Source:root.txt");
+    hard("Source:Links/outsidedir", "Source:Sub");
+    hard("Source:Links/x", "Source:Links/Skip/x");
+    soft("Source:Links/soft", "D/orig");
+    soft("Source:Links/E/up", "/D/orig");
+    soft("Source:Links/dangling", "Nowhere:at/all");
+    put("Source:Links/exclude", "Skip/\n");
+    date("Source:Links/D/orig", 1000);
+    date("Source:Links/D", 1001);
+    date("Source:Links/E", 1002);
+}
+
+static void spoil(const char *root)
+{
+    char a[200];
+    sprintf(a, "%s/E/hard", root); DeleteFile((STRPTR)a); put(a, "not a link");
+    sprintf(a, "%s/soft", root);   DeleteFile((STRPTR)a); put(a, "not a link");
+}
+
+static void wipe(const char *root)
+{
+    static const char *const names[] = {
+        "A", "E/hard", "E/up", "harddir", "outside", "x", "soft", "dangling", "exclude", "D/orig", "D", "E", ""
+    };
+    char a[200];
+    size_t i;
+
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        sprintf(a, "%s%s%s", root, names[i][0] ? "/" : "", names[i]);
+        /* Not for all: on the dangling link it asks for the volume. */
+        if (strcmp(names[i], "outside") == 0) SetProtection((STRPTR)a, 0);
+        DeleteFile((STRPTR)a);
+    }
+}
+
+static void show(FILE *log, const char *root, const char *sub)
+{
+    static struct FileInfoBlock *fib;
+    char path[300], text[1024];
+    BPTR l, d;
+
+    sprintf(path, "%s%s", root, sub);
+    d = Lock((STRPTR)path, ACCESS_READ);
+    fib = AllocDosObject(DOS_FIB, NULL);
+    if (!d || !fib || !Examine(d, fib)) { fprintf(log, "%s: missing\n", path); return; }
+    fprintf(log, "%s/ date=%ld\n", sub, (long)fib->fib_Date.ds_Days);
+    while (ExNext(d, fib)) {
+        LONG type = fib->fib_DirEntryType;
+
+        text[0] = '\0';
+        if (type == ST_SOFTLINK) {
+            if (ReadLink(((struct FileLock *)BADDR(d))->fl_Task, d, fib->fib_FileName, (STRPTR)text,
+                         sizeof(text)) <= 0)
+                strcpy(text, "?");
+        } else if (type == ST_LINKDIR || type == ST_LINKFILE) {
+            sprintf(path, "%s%s/%s", root, sub, (char *)fib->fib_FileName);
+            l = Lock((STRPTR)path, ACCESS_READ);
+            if (!l || !NameFromLock(l, (STRPTR)text, sizeof(text))) strcpy(text, "?");
+            if (l) UnLock(l);
+        }
+        fprintf(log, "%s/%s type=%ld size=%ld -> %s \"%s\"\n", sub, (char *)fib->fib_FileName, (long)type,
+                (long)fib->fib_Size, text, (char *)fib->fib_Comment);
+    }
+    FreeDosObject(DOS_FIB, fib);
+    UnLock(d);
+}
+
+int main(int argc, char **argv)
+{
+    FILE *log;
+
+    if (argc == 2) make();
+    else if (argc == 3) spoil(argv[2]);
+    else if (argc == 4 && strcmp(argv[3], "WIPE") == 0) wipe(argv[2]);
+    else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
+        show(log, argv[2], "");
+        show(log, argv[2], "/D");
+        show(log, argv[2], "/E");
+        fprintf(log, "links: end\n");
+        fclose(log);
+    }
+    return 0;
+}

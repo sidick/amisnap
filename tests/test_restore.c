@@ -73,9 +73,7 @@ static amisnap_buf build_and_commit(amisnap_backend *repo, char snapid_out[17])
     e.type = AMISNAP_ETYPE_FILE; e.date_days = 2000;
     TEST_CHECK(amisnap_repo_writer_file(&rw, &e, NULL, 0) == AMISNAP_OK);
 
-    /* a softlink -- deliberately unsupported by restore right now;
-     * confirms it's skipped and counted, not crashed on or dropped
-     * silently. */
+    /* a softlink -- without a make_link it is skipped and counted. */
     memset(&e, 0, sizeof(e));
     e.path = (const uint8_t *)"LinkToWork"; e.path_len = 10;
     e.type = AMISNAP_ETYPE_SOFTLINK; e.date_days = 2000;
@@ -281,6 +279,156 @@ static void run_order_tests(void)
     amisnap_backend_close(&repo);
     amisnap_backend_close(&dest);
     TEST_CHECK(system("rm -rf " REPODIR "-o " DESTDIR "-o") == 0);
+}
+
+static void put_link(amisnap_repo_writer *rw, const char *path, int type, const char *target)
+{
+    amisnap_entry_meta e;
+
+    memset(&e, 0, sizeof(e));
+    e.path = (const uint8_t *)path; e.path_len = strlen(path);
+    e.type = (uint8_t)type;
+    e.has_link = 1; e.link = (const uint8_t *)target; e.link_len = strlen(target);
+    TEST_CHECK(amisnap_repo_writer_entry(rw, &e) == AMISNAP_OK);
+}
+
+static int record_link(void *user, const amisnap_entry_meta *entry)
+{
+    order_ctx *ctx = (order_ctx *)user;
+    size_t n = strlen(ctx->order);
+
+    snprintf(ctx->order + n, sizeof(ctx->order) - n, "%.*s>%.*s;", (int)entry->path_len,
+             (const char *)entry->path, (int)entry->link_len, (const char *)entry->link);
+    return entry->type == AMISNAP_ETYPE_HARDLINK;
+}
+
+/* One snapshot: a link, and maybe something else after it. */
+static int try_link(amisnap_backend *repo, amisnap_backend *dest, const char *path, int type,
+                    const char *target, const char *next, const char *subtree)
+{
+    amisnap_repo_writer rw;
+    amisnap_snap_meta snap;
+    amisnap_volume_meta vol;
+    amisnap_restore_options opts;
+    amisnap_restore_result r;
+    order_ctx ctx;
+    char snapid[17];
+
+    memset(&snap, 0, sizeof(snap));
+    memset(&vol, 0, sizeof(vol));
+    memset(&opts, 0, sizeof(opts));
+    memset(&ctx, 0, sizeof(ctx));
+    vol.vol_root = (const uint8_t *)"Work:"; vol.vol_root_len = 5;
+    amisnap_repo_writer_init(&rw, repo, NULL);
+    TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+    TEST_CHECK(amisnap_repo_writer_volume(&rw, &vol) == AMISNAP_OK);
+    put_entry(&rw, "", AMISNAP_ETYPE_DIR);
+    put_link(&rw, path, type, target);
+    if (next) put_entry(&rw, next, AMISNAP_ETYPE_FILE);
+    TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
+    amisnap_repo_writer_free(&rw);
+    opts.make_link = record_link;
+    opts.user = &ctx;
+    if (subtree) {
+        opts.subtree_prefix = (const uint8_t *)subtree;
+        opts.subtree_prefix_len = strlen(subtree);
+    }
+    return amisnap_restore_snapshot(repo, dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r);
+}
+
+/* A drawer has the file's name: stands in for a protected file. */
+static int clear_way(void *user, const amisnap_entry_meta *entry)
+{
+    order_ctx *ctx = (order_ctx *)user;
+
+    ctx->calls++;
+    return path_is(entry, "m") && system("rm -rf " DESTDIR "-l/m") == 0;
+}
+
+static void run_link_tests(void)
+{
+    amisnap_backend repo, dest;
+    amisnap_repo_writer rw;
+    amisnap_snap_meta snap;
+    amisnap_volume_meta vol;
+    amisnap_restore_options opts;
+    amisnap_restore_result r;
+    order_ctx ctx;
+    char snapid[17];
+
+    TEST_CHECK(system("rm -rf " REPODIR "-l " DESTDIR "-l") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-l", &repo) == AMISNAP_OK);
+    TEST_CHECK(amisnap_backend_dir_open(DESTDIR "-l", &dest) == AMISNAP_OK);
+    memset(&snap, 0, sizeof(snap));
+    memset(&vol, 0, sizeof(vol));
+    vol.vol_root = (const uint8_t *)"Work:"; vol.vol_root_len = 5;
+    amisnap_repo_writer_init(&rw, &repo, NULL);
+    TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+    TEST_CHECK(amisnap_repo_writer_volume(&rw, &vol) == AMISNAP_OK);
+    put_entry(&rw, "", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "A", AMISNAP_ETYPE_DIR);
+    put_link(&rw, "A/h", AMISNAP_ETYPE_HARDLINK, "B/x");
+    put_entry(&rw, "B", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "B/x", AMISNAP_ETYPE_FILE);
+    put_link(&rw, "s", AMISNAP_ETYPE_SOFTLINK, "/up:anything");
+    TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
+    amisnap_repo_writer_free(&rw);
+
+    /* Links after all files; a directory after its links, once. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&opts, 0, sizeof(opts));
+    opts.on_entry_restored = record_order;
+    opts.make_link = record_link;
+    opts.user = &ctx;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
+    TEST_CHECK(strcmp(ctx.order, "B/x;A/h>B/x;A!;B!;s>/up:anything;!;") == 0);
+    TEST_CHECK(r.links_made == 1 && r.links_skipped == 1 && r.dirs_created == 3 && r.files_written == 1);
+
+    /* No link in the chosen part: two passes do. */
+    ctx.order[0] = '\0';
+    opts.subtree_prefix = (const uint8_t *)"B"; opts.subtree_prefix_len = 1;
+    TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
+    TEST_CHECK(strcmp(ctx.order, "B/x;B!;") == 0);
+    TEST_CHECK(r.links_made == 0 && r.links_skipped == 0 && r.entries_skipped == 4);
+
+    /* A file that can't be written is tried again if `unprotect` helped. */
+    {
+        amisnap_repo_writer_init(&rw, &repo, NULL);
+        TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+        TEST_CHECK(amisnap_repo_writer_volume(&rw, &vol) == AMISNAP_OK);
+        put_entry(&rw, "", AMISNAP_ETYPE_DIR);
+        put_entry(&rw, "m", AMISNAP_ETYPE_FILE);
+        put_entry(&rw, "n", AMISNAP_ETYPE_FILE);
+        TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
+        amisnap_repo_writer_free(&rw);
+        memset(&ctx, 0, sizeof(ctx));
+        memset(&opts, 0, sizeof(opts));
+        opts.unprotect = clear_way;
+        opts.user = &ctx;
+        TEST_CHECK(amisnap_backend_put(&dest, "m/in", "x", 1) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) ==
+                   AMISNAP_OK);
+        TEST_CHECK(ctx.calls == 1 && r.files_written == 2);
+        TEST_CHECK(system("rm -f " DESTDIR "-l/n") == 0);
+        TEST_CHECK(amisnap_backend_put(&dest, "n/in", "x", 1) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) !=
+                   AMISNAP_OK);
+        TEST_CHECK(ctx.calls == 2);
+        TEST_CHECK(system("rm -rf " DESTDIR "-l/n") == 0);
+    }
+
+    /* Nothing may lead outside DEST. */
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_HARDLINK, "x", "m", NULL) == AMISNAP_OK);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_HARDLINK, "Sys:x", NULL, NULL) == AMISNAP_ERR_UNSAFE_PATH);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_HARDLINK, "/x", NULL, NULL) == AMISNAP_ERR_UNSAFE_PATH);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_HARDLINK, "../x", NULL, NULL) == AMISNAP_ERR_UNSAFE_PATH);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_SOFTLINK, "Sys:", "l/x", NULL) == AMISNAP_ERR_UNSAFE_PATH);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_SOFTLINK, "Sys:", "l/x", "l/x") == AMISNAP_ERR_UNSAFE_PATH);
+    TEST_CHECK(try_link(&repo, &dest, "l", AMISNAP_ETYPE_SOFTLINK, "Sys:", "lx", NULL) == AMISNAP_OK);
+
+    amisnap_backend_close(&repo);
+    amisnap_backend_close(&dest);
+    TEST_CHECK(system("rm -rf " REPODIR "-l " DESTDIR "-l") == 0);
 }
 
 void run_restore_tests(void)
@@ -561,4 +709,5 @@ void run_restore_tests(void)
     TEST_CHECK(system("rm -rf " REPODIR " " DESTDIR) == 0);
 
     run_order_tests();
+    run_link_tests();
 }

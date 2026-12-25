@@ -52,6 +52,7 @@
 #include "repo_header.h"
 #include "s3.h"
 #include "restore.h"
+#include "restore_link.h"
 #include "restore_meta.h"
 #include "scan.h"
 #include "socket.h"
@@ -198,6 +199,13 @@ static int g_tls_insecure = 0;
  * FreeArgs() at the very end of real_main(), same lifetime every
  * other `args[]` string here already relies on), not a copy. */
 static const char *g_tls_ciphers = NULL;
+
+/* Not to be handed to dos.library: see snapshot_source_repo_overlap(). */
+static int is_url(const char *path)
+{
+    return strncmp(path, "http://", 7) == 0 || strncmp(path, "https://", 8) == 0 ||
+           strncmp(path, "s3://", 5) == 0;
+}
 
 static int open_backend(const char *path, amisnap_backend *out)
 {
@@ -670,22 +678,6 @@ static int snapshot_file_failed(snapshot_ctx *ctx, const amisnap_entry_meta *ent
     return amisnap_repo_writer_entry(ctx->rw, prev);
 }
 
-/* Is `path`, or any directory on the way to it below the first `from`
- * bytes, excluded? The scan applies EXCLUDE= as it descends; carried-over
- * entries skip the scan, and the list may be newer than they are. */
-static int is_excluded_below(const amisnap_exclude_list *ex, const char *path, size_t len,
-                              size_t from, int is_dir)
-{
-    size_t i;
-
-    if (!ex)
-        return 0;
-    for (i = from + 1; i < len; i++)
-        if (path[i] == '/' && amisnap_exclude_match(ex, path, i, 1))
-            return 1;
-    return amisnap_exclude_match(ex, path, len, is_dir);
-}
-
 /* scan.h's on_dir_failed: same policy as snapshot_file_failed(), for
  * everything below a directory that can't be opened. */
 static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len, long ioerr)
@@ -700,7 +692,7 @@ static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len,
         while ((e = amisnap_base_next_below(ctx->base, (const uint8_t *)path, path_len)) != NULL) {
             int rc;
 
-            if (is_excluded_below(ctx->exclude, (const char *)e->path, e->path_len, path_len,
+            if (amisnap_exclude_match_below(ctx->exclude, (const char *)e->path, e->path_len, path_len,
                                   e->type == AMISNAP_ETYPE_DIR))
                 continue;
             rc = amisnap_repo_writer_entry(ctx->rw, e);
@@ -720,6 +712,23 @@ static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len,
     return 0;
 }
 
+static const char *fault_text(long ioerr, char *buf, size_t size)
+{
+    if (!Fault(ioerr, NULL, (STRPTR)buf, (LONG)size))
+        snprintf(buf, size, "error %ld", ioerr);
+    return buf;
+}
+
+static int snapshot_on_link_skipped(void *user, const char *path, size_t path_len, long ioerr)
+{
+    char why[84];
+
+    (void)user;
+    amilog("Link \"%.*s\" is not in the snapshot (%s)\n", (int)path_len, path,
+           ioerr ? fault_text(ioerr, why, sizeof(why)) : "its directory is outside SOURCE or excluded");
+    return 0;
+}
+
 static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
 {
     snapshot_ctx *ctx = (snapshot_ctx *)user;
@@ -734,13 +743,12 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
     if (check_ctrl_c(NULL))
         return AMISNAP_ERR_ABORTED;
 
-    if (entry->type == AMISNAP_ETYPE_DIR)
+    if (entry->type != AMISNAP_ETYPE_FILE)
         return amisnap_repo_writer_entry(ctx->rw, &e);
 
     /* AMISNAP_ETYPE_FILE: read the real content from the source
      * volume (scan.c deliberately captures metadata only -- see
-     * scan.h). Links never reach here (scan.c doesn't emit them at
-     * all yet -- see its own header comment on that gap). */
+     * scan.h). */
     {
         char path[AMISNAP_SCAN_PATH_BUF_LEN + 256];
         BPTR lock, fh;
@@ -1000,10 +1008,10 @@ static int snapshot_source_repo_overlap(const char *source, const char *repo)
 {
     BPTR source_lock, repo_lock;
 
-    if (strncmp(repo, "http://", 7) == 0 || strncmp(repo, "https://", 8) == 0 ||
-        strncmp(repo, "s3://", 5) == 0)
-        return 0;
     int overlap = 0;
+
+    if (is_url(repo))
+        return 0;
 
     source_lock = Lock((STRPTR)source, ACCESS_READ);
     if (!source_lock)
@@ -1257,6 +1265,7 @@ static int snapshot_attempt(snapshot_ctx *ctx, amisnap_backend *be, const repo_k
     visitor.user = ctx;
     visitor.on_entry = snapshot_on_entry;
     visitor.on_dir_failed = snapshot_on_dir_failed;
+    visitor.on_link_skipped = snapshot_on_link_skipped;
     rc = amisnap_scan_volume(ctx->source_root, &visitor, ctx->exclude, &caps, scan_result);
     if (ctx->base) {
         if (rc == AMISNAP_OK || base.error) {
@@ -1410,6 +1419,9 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
            (unsigned long)ctx.files_unchanged, (unsigned long)ctx.files_failed,
            (unsigned long)scan_result.links_skipped, (unsigned long)scan_result.dirs_excluded,
            (unsigned long)scan_result.files_excluded, (unsigned long)scan_result.dirs_failed);
+    if (scan_result.links_seen > 0 || scan_result.links_as_files > 0)
+        amilog("Links: %lu, and %lu hard links to files outside SOURCE or excluded, saved as files\n",
+               (unsigned long)scan_result.links_seen, (unsigned long)scan_result.links_as_files);
     if (ctx.entries_kept > 0)
         amilog("Kept %lu entries from the previous snapshot for files that could not be read\n",
                (unsigned long)ctx.entries_kept);
@@ -1752,6 +1764,25 @@ static LONG cmd_applyuaem(const char *source)
 
 /* --- restore ----------------------------------------------------------------- */
 
+static int restore_make_link(void *user, const amisnap_entry_meta *entry)
+{
+    amisnap_restore_meta_ctx *ctx = (amisnap_restore_meta_ctx *)user;
+    char why[84];
+    long err;
+    int rc = amisnap_restore_link(ctx->dest_root, entry, &err);
+
+    if (rc == AMISNAP_LINK_FAILED) {
+        amilog("Cannot make link \"%.*s\" to \"%.*s\" (%s)\n", (int)entry->path_len,
+               (const char *)entry->path, (int)entry->link_len, (const char *)entry->link,
+               fault_text(err, why, sizeof(why)));
+    } else if (rc == AMISNAP_LINK_COPIED) {
+        amilog("Copied \"%.*s\" to \"%.*s\": no hard links here\n", (int)entry->link_len,
+               (const char *)entry->link, (int)entry->path_len, (const char *)entry->path);
+        ctx->links_copied++;
+    }
+    return rc != AMISNAP_LINK_FAILED;
+}
+
 static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
                          const char *subtree)
 {
@@ -1804,7 +1835,14 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         opts.subtree_prefix = (const uint8_t *)subtree;
         opts.subtree_prefix_len = strlen(subtree);
     }
-    opts.on_entry_restored = amisnap_restore_meta_on_entry;
+    if (is_url(dest)) {
+        amilog("DEST is a URL: only the contents of files are restored, without protection bits, "
+               "comments, dates or links\n");
+    } else {
+        opts.on_entry_restored = amisnap_restore_meta_on_entry;
+        opts.unprotect = amisnap_restore_meta_unprotect;
+        opts.make_link = restore_make_link;
+    }
     opts.user = &meta_ctx;
     opts.should_abort = check_ctrl_c;
 
@@ -1828,6 +1866,9 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
            snapid, (unsigned long)result.dirs_created, (unsigned long)result.files_written,
            (unsigned long)result.bytes_written, (unsigned long)result.links_skipped,
            (unsigned long)result.entries_skipped);
+    if (result.links_made > 0)
+        amilog("Links: %lu made, %lu of them as copies\n", (unsigned long)result.links_made,
+               (unsigned long)meta_ctx.links_copied);
     amilog("Metadata: protection %lu/%lu, comment %lu/%lu, date %lu/%lu, owner %lu/%lu ok\n",
            (unsigned long)meta_ctx.totals.prot_ok,
            (unsigned long)(meta_ctx.totals.prot_ok + meta_ctx.totals.prot_failed),
@@ -1838,7 +1879,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
            (unsigned long)meta_ctx.totals.owner_ok,
            (unsigned long)(meta_ctx.totals.owner_ok + meta_ctx.totals.owner_failed));
 
-    if (result.links_skipped > 0 || meta_ctx.totals.prot_failed > 0 ||
+    if (is_url(dest) || result.links_skipped > 0 || meta_ctx.links_copied > 0 || meta_ctx.totals.prot_failed > 0 ||
         meta_ctx.totals.comment_failed > 0 || meta_ctx.totals.date_failed > 0 ||
         meta_ctx.totals.owner_failed > 0)
         return RETURN_WARN;
@@ -2426,6 +2467,7 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
         visitor.user = &ctx;
         visitor.on_entry = benchmark_sample_on_entry;
         visitor.on_dir_failed = NULL;
+        visitor.on_link_skipped = NULL;
         memset(&caps, 0, sizeof(caps));
         rc = amisnap_scan_volume(source, &visitor, NULL, &caps, &result);
         if (rc < 0) {

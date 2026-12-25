@@ -104,9 +104,13 @@ warning. The snapshot is still good and still counts as the newest for
 
 The summary line reports dirs/files seen, how many files were unchanged
 (reused without reading), how many failed to read, how many soft/hard
-links were skipped (link restoration isn't implemented yet -- see
-[the repository format doc](Repository-Format.md)), and how many
-dirs/files an `EXCLUDE=` list matched.
+links were skipped, and how many dirs/files an `EXCLUDE=` list matched.
+
+**Links** are saved as links. The exception is a hard link to something
+that isn't in the snapshot itself, because it is outside `SOURCE=` or
+excluded: one to a file is saved as an ordinary file, one to a drawer is
+skipped and named in the log. `RAM:` doesn't say which of its files are
+hard links, so there each is saved as a file.
 
 ## RESTORE
 
@@ -129,7 +133,20 @@ missing object stops the restore before anything is written. With
 `SUBTREE=`, damage elsewhere in the snapshot doesn't matter. Each file is
 checked again as it is written. Metadata (protection, comment, datestamp,
 owner where supported) is applied after content, so a restrictive
-protection mask never blocks the restore itself.
+protection mask never blocks the restore itself. A file that is already
+in `DEST=` is replaced, even if it is protected from deletion.
+
+**Links** are made last, and replace a file of the same name:
+
+- A soft link gets the text it had. One to a full path, such as
+  `Work:Docs/Notes`, still leads there, not into `DEST=`.
+- A hard link leads to the restored file or drawer. Where the filesystem
+  has no hard links, a file is copied instead. With `SUBTREE=`, what it
+  leads to must be in the subtree, or in `DEST=` already.
+- A link that can't be made is named in the log, and the return code is 5.
+
+If `DEST=` is a URL, only the contents of files are restored: no metadata
+and no links.
 
 ## LIST
 

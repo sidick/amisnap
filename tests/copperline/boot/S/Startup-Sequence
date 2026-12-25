@@ -16,3 +16,13 @@ shorten
 AmiSnap ACTION=VERIFY REPO=Repo: LOG=Results:verify-short.log
 AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify-short-full.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Short LOG=Results:restore-short.log
+links MAKE
+AmiSnap ACTION=SNAPSHOT SOURCE=Source:Links REPO=Repo: EXCLUDE=Source:Links/exclude LOG=Results:links-snapshot.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Links LOG=Results:links-restore.log
+links SHOW Restored:Links Results:links-show.log
+links SPOIL Restored:Links
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Links LOG=Results:links-restore2.log
+links SHOW Restored:Links Results:links-show2.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Results:Links LOG=Results:links-restore3.log
+links SHOW Results:Links Results:links-show3.log
+links SPOIL Restored:Links WIPE

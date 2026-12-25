@@ -103,22 +103,134 @@ static int path_push(char *buf, size_t cap, size_t base_len, const char *name,
     return AMISNAP_OK;
 }
 
-static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t path_len, LONG type,
-                     const amisnap_scan_visitor *visitor, const amisnap_exclude_list *exclude,
-                     amisnap_scan_caps *caps, amisnap_scan_result *result);
+typedef struct {
+    const char *root_path;
+    const char *root_name; /* root_path as NameFromLock() has it, or NULL */
+    char *path_buf;        /* the current path, relative to the root */
+    const amisnap_scan_visitor *visitor;
+    const amisnap_exclude_list *exclude;
+    amisnap_scan_caps *caps;
+    amisnap_scan_result *result;
+} scan_ctx;
 
-static int process_entry(const char *root_path, struct ExAllData *ead, LONG type,
-                          char *path_buf, size_t base_len,
-                          const amisnap_scan_visitor *visitor, const amisnap_exclude_list *exclude,
-                          amisnap_scan_caps *caps, amisnap_scan_result *result)
+static int scan_dir(scan_ctx *ctx, BPTR lock, size_t path_len, LONG type);
+
+/* Much more than any filesystem stores: the 3.1 FFS doesn't look at the
+ * size it is given and writes the whole text. */
+#define LINK_BUF_LEN 4096
+
+static int link_skipped(scan_ctx *ctx, const amisnap_entry_meta *entry, LONG err)
 {
+    ctx->result->links_skipped++;
+    return ctx->visitor->on_link_skipped
+               ? ctx->visitor->on_link_skipped(ctx->visitor->user, ctx->path_buf, entry->path_len, err)
+               : 0;
+}
+
+static int link_emit(scan_ctx *ctx, amisnap_entry_meta *entry, const char *target)
+{
+    entry->has_link = 1;
+    entry->link = (const uint8_t *)target;
+    entry->link_len = strlen(target);
+    ctx->result->links_seen++;
+    return ctx->visitor->on_entry(ctx->visitor->user, entry);
+}
+
+/* The part of `name` below the root, or NULL if it isn't there. Both come
+ * from NameFromLock(), so they are spelt the same. */
+static const char *below_root(const char *root_name, const char *name)
+{
+    size_t n;
+
+    if (!root_name) return NULL;
+    n = strlen(root_name);
+    if (strncmp(name, root_name, n) != 0) return NULL;
+    if (n > 0 && root_name[n - 1] == ':') return name + n;
+    if (name[n] == '\0') return name + n;
+    return name[n] == '/' ? name + n + 1 : NULL;
+}
+
+static int process_hard_link(scan_ctx *ctx, const struct ExAllData *ead, amisnap_entry_meta *entry,
+                              char *buf)
+{
+    int is_dir = ead->ed_Type == ST_LINKDIR;
+    const char *target;
+    struct FileInfoBlock *fib;
+    LONG err = 0;
+    BPTR lock;
+    int rc;
+
+    rc = amisnap_join_amiga_path(ctx->root_path, entry->path, entry->path_len, buf, LINK_BUF_LEN);
+    if (rc != AMISNAP_OK) return rc;
+    lock = Lock((STRPTR)buf, ACCESS_READ);
+    if (!lock) return link_skipped(ctx, entry, IoErr());
+
+    target = NameFromLock(lock, (STRPTR)buf, LINK_BUF_LEN) ? below_root(ctx->root_name, buf) : NULL;
+    if (target && strcmp(target, ctx->path_buf) != 0 &&
+        !(target[0] && amisnap_exclude_match_below(ctx->exclude, target, strlen(target), 0, is_dir))) {
+        UnLock(lock);
+        return link_emit(ctx, entry, target);
+    }
+    if (is_dir) {
+        UnLock(lock);
+        return link_skipped(ctx, entry, 0);
+    }
+
+    /* A file, then. ExAll() leaves out the comment of a hard link. */
+    fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    if (!fib || !Examine(lock, fib)) err = fib ? IoErr() : ERROR_NO_FREE_STORE;
+    UnLock(lock);
+    if (err) {
+        rc = link_skipped(ctx, entry, err);
+    } else {
+        entry->type = AMISNAP_ETYPE_FILE;
+        entry->has_size = 1;
+        entry->size = (uint64_t)(ULONG)fib->fib_Size;
+        entry->comment_len = strlen((const char *)fib->fib_Comment);
+        entry->comment = (const uint8_t *)fib->fib_Comment;
+        entry->has_comment = entry->comment_len > 0;
+        ctx->result->files_seen++;
+        ctx->result->links_as_files++;
+        rc = ctx->visitor->on_entry(ctx->visitor->user, entry);
+    }
+    if (fib) FreeDosObject(DOS_FIB, fib);
+    return rc;
+}
+
+static int process_link(scan_ctx *ctx, BPTR dir, const struct ExAllData *ead, amisnap_entry_meta *entry)
+{
+    char *buf = (char *)malloc(LINK_BUF_LEN);
+    int rc;
+
+    if (!buf) return AMISNAP_ERR_NOMEM;
+    if (ead->ed_Type == ST_SOFTLINK) {
+        struct MsgPort *port = ((struct FileLock *)BADDR(dir))->fl_Task;
+
+        /* > 0: the length. Failure is 0 or below, whatever the autodoc's
+         * BOOL says (AmigaDOS Manual, "ReadLink"). */
+        if ((LONG)ReadLink(port, dir, ead->ed_Name, (STRPTR)buf, LINK_BUF_LEN) > 0)
+            rc = link_emit(ctx, entry, buf);
+        else
+            rc = link_skipped(ctx, entry, IoErr());
+    } else {
+        rc = process_hard_link(ctx, ead, entry, buf);
+    }
+    free(buf);
+    return rc;
+}
+
+static int process_entry(scan_ctx *ctx, BPTR dir, struct ExAllData *ead, LONG type, size_t base_len)
+{
+    const amisnap_scan_visitor *visitor = ctx->visitor;
+    const amisnap_exclude_list *exclude = ctx->exclude;
+    amisnap_scan_caps *caps = ctx->caps;
+    amisnap_scan_result *result = ctx->result;
+    const char *root_path = ctx->root_path;
+    char *path_buf = ctx->path_buf;
     amisnap_entry_meta entry;
-    amisnap_content_ref no_refs; /* unused; entries here never carry content */
     size_t child_len;
     size_t namelen;
     int rc;
-
-    (void)no_refs;
 
     /* ed_Name/ed_Comment/fib_Comment are STRPTR/TEXT* -- unsigned char*
      * on this target, per libnix's own headers, so libnix's own
@@ -162,13 +274,8 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
         return 0;
     }
 
-    if (entry.type == AMISNAP_ETYPE_SOFTLINK || entry.type == AMISNAP_ETYPE_HARDLINK) {
-        /* Honest, counted gap -- see scan.h's own header comment.
-         * Not recursed into either way (links_skipped means exactly
-         * that -- skipped, not walked). */
-        result->links_skipped++;
-        return 0;
-    }
+    if (entry.type == AMISNAP_ETYPE_SOFTLINK || entry.type == AMISNAP_ETYPE_HARDLINK)
+        return process_link(ctx, dir, ead, &entry);
 
     if (entry.type == AMISNAP_ETYPE_DIR) {
         BPTR child_lock;
@@ -220,8 +327,7 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
         }
         free(lock_path);
 
-        abort_rc = scan_dir(root_path, child_lock, path_buf, child_len, type, visitor, exclude, caps,
-                             result);
+        abort_rc = scan_dir(ctx, child_lock, child_len, type);
         UnLock(child_lock);
         return abort_rc;
     }
@@ -314,9 +420,7 @@ static int read_dir(BPTR lock, LONG *type, scan_buffer **buffers, struct ExAllDa
     return rc;
 }
 
-static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t path_len, LONG type,
-                     const amisnap_scan_visitor *visitor, const amisnap_exclude_list *exclude,
-                     amisnap_scan_caps *caps, amisnap_scan_result *result)
+static int scan_dir(scan_ctx *ctx, BPTR lock, size_t path_len, LONG type)
 {
     scan_buffer *buffers = NULL;
     struct ExAllData *ead;
@@ -324,12 +428,12 @@ static int scan_dir(const char *root_path, BPTR lock, char *path_buf, size_t pat
 
     rc = read_dir(lock, &type, &buffers, &ead);
     if (type == ED_OWNER)
-        caps->owner_supported = 1;
+        ctx->caps->owner_supported = 1;
 
     if (rc == AMISNAP_OK)
         ead = (struct ExAllData *)amisnap_list_sort(ead, ead_name_cmp);
     for (; rc == AMISNAP_OK && ead; ead = ead->ed_Next)
-        rc = process_entry(root_path, ead, type, path_buf, path_len, visitor, exclude, caps, result);
+        rc = process_entry(ctx, lock, ead, type, path_len);
 
     while (buffers) {
         scan_buffer *next = buffers->next;
@@ -441,8 +545,20 @@ int amisnap_scan_volume(const char *root_path, const amisnap_scan_visitor *visit
 
     {
         char path_buf[AMISNAP_SCAN_PATH_BUF_LEN];
+        char *root_name = (char *)malloc(AMISNAP_SCAN_PATH_BUF_LEN);
+        scan_ctx ctx;
+
         path_buf[0] = '\0';
-        rc = scan_dir(root_path, root_lock, path_buf, 0, ED_OWNER, visitor, exclude, caps, result);
+        ctx.root_path = root_path;
+        ctx.root_name = root_name && NameFromLock(root_lock, (STRPTR)root_name, AMISNAP_SCAN_PATH_BUF_LEN)
+                            ? root_name : NULL;
+        ctx.path_buf = path_buf;
+        ctx.visitor = visitor;
+        ctx.exclude = exclude;
+        ctx.caps = caps;
+        ctx.result = result;
+        rc = scan_dir(&ctx, root_lock, 0, ED_OWNER);
+        free(root_name);
     }
 
     UnLock(root_lock);

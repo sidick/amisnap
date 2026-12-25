@@ -883,7 +883,8 @@ Order of work within the phase:
    exists") so an empty directory entry — no file content to `put`,
    nothing else would ever create it — still gets restored; documented
    as a real no-op for a future S3 backend (no directory concept) and a
-   real WebDAV MKCOL for that tier. Soft/hard link restoration is an
+   real WebDAV MKCOL for that tier. Soft/hard link restoration (**done 2026-12-25**,
+   `src/amiga/restore_link.c`, #35) was then an
    explicit, counted gap (`links_skipped`) — `backend.h` has no link
    concept and real link creation is Amiga-only (`MakeLink()`); not
    silently dropped, not attempted as a plain file.

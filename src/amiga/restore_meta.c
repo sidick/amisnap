@@ -123,3 +123,25 @@ void amisnap_restore_meta_on_entry(void *user, const amisnap_entry_meta *entry)
 
     amisnap_restore_meta_apply(path, entry, &ctx->totals);
 }
+
+int amisnap_restore_unprotect(const char *path)
+{
+    struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    BPTR lock = fib ? Lock((STRPTR)path, ACCESS_READ) : 0;
+    int done = lock && Examine(lock, fib) && (fib->fib_Protection & FIBF_DELETE);
+
+    if (lock) UnLock(lock);
+    if (done) done = SetProtection((STRPTR)path, fib->fib_Protection & ~FIBF_DELETE) != 0;
+    if (fib) FreeDosObject(DOS_FIB, fib);
+    return done;
+}
+
+int amisnap_restore_meta_unprotect(void *user, const amisnap_entry_meta *entry)
+{
+    amisnap_restore_meta_ctx *ctx = (amisnap_restore_meta_ctx *)user;
+    char path[RESTORE_META_PATH_BUF_LEN];
+
+    return amisnap_join_amiga_path(ctx->dest_root, entry->path, entry->path_len, path, sizeof(path)) ==
+               AMISNAP_OK &&
+           amisnap_restore_unprotect(path);
+}

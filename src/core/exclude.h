@@ -90,4 +90,9 @@ void amisnap_exclude_free(amisnap_exclude_list *list);
 int amisnap_exclude_match(const amisnap_exclude_list *list, const char *path, size_t path_len,
                            int is_dir);
 
+/* The same, also trying every directory in `path` that is longer than its
+ * first `from` bytes. For a path that wasn't reached by walking down to it. */
+int amisnap_exclude_match_below(const amisnap_exclude_list *list, const char *path, size_t path_len,
+                                 size_t from, int is_dir);
+
 #endif /* AMISNAP_EXCLUDE_H */

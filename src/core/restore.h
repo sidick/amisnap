@@ -27,13 +27,8 @@
  * otherwise need to handle (a single-file subtree, the subtree root's
  * own metadata) -- a deliberate design choice, not an oversight.
  *
- * Soft/hard link restoration is an explicit, honest gap right now:
- * backend.h has no link concept, and creating a real Amiga link needs
- * MakeLink(), which is inherently Amiga-only -- link entries are
- * counted in `links_skipped`, never silently dropped or attempted as
- * plain files. Follow-up work (naturally alongside restore_meta.c)
- * needs to add a distinct mechanism for these, not shoehorn them
- * through amisnap_backend_put().
+ * backend.h has no link concept, and a real Amiga link needs MakeLink(),
+ * so links are made by the caller's `make_link`.
  */
 #ifndef AMISNAP_RESTORE_H
 #define AMISNAP_RESTORE_H
@@ -61,7 +56,18 @@ typedef struct {
     void (*on_entry_restored)(void *user, const amisnap_entry_meta *entry);
     void *user;
 
-    /* Optional: polled once per entry in both passes (see below).
+    /* Optional: called when the file `entry` could not be written. If one
+     * of that name is protected from deletion, takes that away and returns
+     * nonzero: the file is then tried once more. */
+    int (*unprotect)(void *user, const amisnap_entry_meta *entry);
+
+    /* Optional: makes the soft or hard link `entry`, whose E_LINK has been
+     * checked like a path if it is a hard link. Every file and directory
+     * is there by then. Returns nonzero if it was made. NULL: links are
+     * counted in links_skipped and otherwise ignored. */
+    int (*make_link)(void *user, const amisnap_entry_meta *entry);
+
+    /* Optional: polled once per entry in each pass (see below).
      * Returning nonzero aborts the restore immediately with
      * AMISNAP_ERR_ABORTED -- what's already been written to `dest`
      * stays (this is a user-requested stop, not a corruption, so
@@ -78,20 +84,24 @@ typedef struct {
     size_t files_written;
     size_t bytes_written;
     size_t entries_skipped;   /* outside the subtree filter */
-    size_t links_skipped;     /* soft/hard links -- see this header's own note above */
+    size_t links_made;
+    size_t links_skipped;     /* no make_link, or it failed */
 } amisnap_restore_result;
 
-/* Reads the manifest twice, holding only the directories it is inside.
+/* Reads the manifest twice, or three times if there are links, holding only the directories it is inside.
  *
  * The first pass writes nothing. It checks the manifest to its end, that
  * no path could lead outside `dest` (AMISNAP_ERR_UNSAFE_PATH: an empty or
- * ".." component, or a ':'), and re-hashes every object about to be
+ * ".." component, a ':', or something inside a link), and re-hashes every object about to be
  * restored, so that a damaged snapshot leaves `dest` as it was. Damage
  * outside the chosen subtree doesn't matter and isn't looked for. The cost
  * is reading every object twice.
  *
  * The second pass restores. Each piece of the manifest must be what the
  * first pass read, and each object is checked against its hash again.
+ *
+ * Links are made in a third pass, so that nothing is ever written through
+ * one, and a hard link finds its target wherever that is in the manifest.
  *
  * Returns AMISNAP_OK (check *result for what actually happened) or the
  * first error; *result then says what was written before it.

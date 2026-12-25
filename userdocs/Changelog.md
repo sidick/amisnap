@@ -16,8 +16,11 @@ will follow the project's usual `VERSION.REVISION` scheme
   (`KEEP_LAST=<n>` and single-`SNAPID=` forms).
 - **Amiga metadata**: `ExAll()`-based capture and `SetProtection()`/
   `SetComment()`/`SetFileDate()`/`SetOwner()` restore, with honest,
-  counted gaps for link targets (not yet captured) and owner (needs
-  AmigaOS V39+).
+  counted gaps for owner (needs AmigaOS V39+).
+- **Links**: soft and hard links are saved and restored as links. See
+  [RESTORE](CLI-Reference.md#restore) for filesystems without them.
+- Fixed: `RESTORE` over existing files stopped at the first one protected
+  from deletion.
 - **Destinations**: mounted volume (Tier 1), WebDAV (`http://`/
   `https://`, real TLS via AmiSSL), and S3-compatible object storage
   (`s3://`, SigV4 signing, real multipart upload for large objects).
@@ -73,7 +76,7 @@ will follow the project's usual `VERSION.REVISION` scheme
   independent S3 server implementation.
 
 Not yet implemented: calendar-bucketed (daily/weekly/monthly) prune
-retention beyond `KEEP_LAST=<n>`, soft/hard link restoration, snapshot
+retention beyond `KEEP_LAST=<n>`, snapshot
 spanning across fixed-capacity removable media, TLS for `s3://`
 destinations, and user documentation/release packaging beyond this page
 (in progress).

@@ -70,6 +70,7 @@ import getpass
 import hashlib
 import hmac
 import os
+import shutil
 import struct
 import sys
 import zlib
@@ -1177,6 +1178,7 @@ def cmd_restore(args):
         return path.startswith(subtree + b"/")
 
     dirs = files = skipped = 0
+    hardlinks = []
     for entry in mf.all_entries():
         path = entry["path"]
         if not in_subtree(path):
@@ -1188,12 +1190,14 @@ def cmd_restore(args):
         if entry["type"] == ETYPE_DIR:
             os.makedirs(dest_path, exist_ok=True)
             dirs += 1
-        elif entry["type"] in (ETYPE_SOFTLINK, ETYPE_HARDLINK):
-            # Matches src/core/restore.c's own honest gap (restore.h:
-            # "no backend.h link concept yet") -- counted, not silently
-            # dropped, not attempted as a plain file either.
-            print("SKIPPED (link, not yet supported): %r -> %r"
-                  % (path.decode("latin-1"), entry.get("link", b"").decode("latin-1")))
+        elif entry["type"] == ETYPE_HARDLINK:
+            hardlinks.append((dest_path, entry))  # the target may come later
+            continue
+        elif entry["type"] == ETYPE_SOFTLINK:
+            # An AmigaDOS path: "/x" is relative to the parent there, and
+            # "Work:x" means nothing here.
+            print("SKIPPED (soft link): %r -> %r"
+                  % (path.decode("latin-1"), entry["link"].decode("latin-1")))
             skipped += 1
             continue
         else:
@@ -1208,6 +1212,23 @@ def cmd_restore(args):
             write_uaem_sidecar(dest_path, entry)
 
         print("%s: %s" % (path.decode("latin-1") or "(root)", describe_metadata(entry)))
+
+    # A copy, not a link: a host link would tie the two files together for
+    # whoever edits them, and there are none to directories.
+    for dest_path, entry in hardlinks:
+        names = (entry["path"].decode("latin-1"), entry["link"].decode("latin-1"))
+        target = safe_dest_path(args.dest, entry["link"])
+        if not os.path.isfile(target):
+            print("SKIPPED (hard link to a %s): %r -> %r"
+                  % (("directory" if os.path.isdir(target) else "file that isn't there",) + names))
+            skipped += 1
+            continue
+        os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+        shutil.copyfile(target, dest_path)
+        files += 1
+        if args.uaem:
+            write_uaem_sidecar(dest_path, entry)
+        print("%s: copy of %s (hard link)" % names)
 
     print("Restored %s: %d dirs, %d files, %d skipped" % (snapid, dirs, files, skipped))
     return 0

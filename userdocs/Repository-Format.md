@@ -69,12 +69,15 @@ object and manifest is individually encrypted and MAC-checked -- object
 content-addressing depends on it and a hash reveals nothing about the
 underlying bytes.
 
+## Links
+
+A soft link is stored with its text as it is, a hard link with the path of
+the file or drawer it leads to. The Python reader makes a copy for a hard
+link to a file, and lists the other links without making them: an AmigaDOS
+path means nothing on another system.
+
 ## What isn't captured yet
 
-- Soft and hard link *targets* aren't captured or restored yet (links
-  are detected and counted as skipped, never silently dropped or
-  treated as plain files) -- creating a real link on restore needs
-  Amiga-specific work (`MakeLink()`) not yet done.
 - Owner/group (`ED_OWNER`) needs AmigaOS V39+ and a filesystem that
   supports it; on an older system or filesystem it's captured as
   unsupported, not guessed at.

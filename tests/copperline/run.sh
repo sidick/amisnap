@@ -41,6 +41,7 @@ READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
 MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
 TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
 SHORTEN_BIN="$ROOT/build/copperline-fixtures/shorten"
+LINKS_BIN="$ROOT/build/copperline-fixtures/links"
 
 if [ ! -e "$KICK" ]; then
     echo "SKIP: no Kickstart ROM at $KICK (see nondistribution/README.md) -- not an asset CI has"
@@ -69,6 +70,7 @@ cp "$READBACK_BIN" "$HERE/boot/C/readback"
 cp "$MODIFY_BIN" "$HERE/boot/C/modify"
 cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
 cp "$SHORTEN_BIN" "$HERE/boot/C/shorten"
+cp "$LINKS_BIN" "$HERE/boot/C/links"
 
 # --- boot windowless; --benchmark-until runs with no window until the
 # given emulated time, then exits (amiauth/copperline-bridgeboard-plugin's
@@ -136,6 +138,8 @@ check_log list.log " entries"
 check_log verify.log "^Verify .*0 missing, 0 corrupt$"
 check_log restore.log "^Restored "
 check_log readback.log "^readback: end$"
+# HOSTFS has no links to make: run-ffs.sh is their test.
+check_log links-snapshot.log "^Snapshot .*: 3 dirs, 2 files (0 unchanged, 0 failed), 0 links skipped"
 # KEEP_LAST counts per source: of six snapshots, the newest of Source:
 # and the only one of Source:Sub stay.
 check_log prune.log "^Prune .*: 4 snapshots, "
@@ -145,7 +149,7 @@ check_log shorten.log "^shorten: 2 renamed, 0 failed$"
 check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
-python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 2 || fail=1
+python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 3 || fail=1
 
 # --- content fidelity: RESTORE defaults to the latest snapshot
 # (snapshot3, taken after modify.c ran), so root.txt must reflect the

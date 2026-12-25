@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 COPPERLINE=${COPPERLINE:-copperline}
 XDFTOOL=${XDFTOOL:-xdftool}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-60}
+BENCH=${BENCH:-240}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
@@ -34,6 +34,7 @@ READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
 MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
 TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
 SHORTEN_BIN="$ROOT/build/copperline-fixtures/shorten"
+LINKS_BIN="$ROOT/build/copperline-fixtures/links"
 
 # xdftool's own `format` command needs a separate invocation from `create`
 # -- chaining them in one `xdftool img.adf create format ...` call left the
@@ -77,6 +78,7 @@ cp "$READBACK_BIN" "$HERE/boot/C/readback"
 cp "$MODIFY_BIN" "$HERE/boot/C/modify"
 cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
 cp "$SHORTEN_BIN" "$HERE/boot/C/shorten"
+cp "$LINKS_BIN" "$HERE/boot/C/links"
 
 FFS_WORK="$HERE/ffs"
 rm -rf "$FFS_WORK"
@@ -208,6 +210,31 @@ EOF
     check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
     check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
 
+    # --- links (fixture/links.c): all kinds, among them one that comes before
+    # its target, and hard links to what the snapshot doesn't have.
+    check_log links-snapshot.log "^Snapshot .*: 3 dirs, 4 files (0 unchanged, 0 failed), 1 links skipped, 1 dirs"
+    check_log links-snapshot.log "^Links: 6, and 2 hard links to files"
+    check_log links-snapshot.log '^Link "outsidedir" is not in the snapshot'
+    # The second time over what the first left, with plain files in the way
+    # of two links, and with "outside" protected from deletion.
+    for n in "" 2; do
+        check_log links-restore$n.log "^Restored .*: 3 dirs, 4 files (54 bytes), 0 links skipped"
+        check_log links-restore$n.log "^Links: 6 made, 0 of them as copies$"
+        for want in '^/A type=-4 size=15 -> Restored:Links/D/orig ' '^/E/hard type=-4 size=15 -> Restored:Links/D/orig ' \
+                    '^/harddir type=4 .*-> Restored:Links/D ' '^/soft type=3 .*-> D/orig ' \
+                    '^/E/up type=3 .*-> /D/orig ' '^/dangling type=3 .*-> Nowhere:at/all ' \
+                    '^/outside type=-3 size=18 .*"root level file"$' '^/x type=-3 size=15 ' \
+                    '^/D/orig type=-3 size=15 .*"the original"$' '^/D/ date=1001$' '^/E/ date=1002$' '^links: end$'; do
+            check_log links-show$n.log "$want"
+        done
+    done
+    # Onto HOSTFS, which has no links.
+    check_log links-restore3.log '^Cannot make link "soft" to "D/orig" ('
+    check_log links-restore3.log "^Restored .*: 3 dirs, 4 files (54 bytes), 4 links skipped"
+    check_log links-restore3.log "^Links: 2 made, 2 of them as copies$"
+    check_log links-show3.log '^/E/hard type=-3 size=15 .*"the original"$'
+    check_log links-show3.log '^/E/ date=1002$'
+
     # --- content fidelity: extract the restored floppy back to the host via
     # xdftool unpack (there's no HOSTFS-style live host directory for a real
     # floppy image) and check restored bytes match what stage.c wrote.
@@ -215,7 +242,7 @@ EOF
     rm -rf "$extract"; mkdir -p "$extract"
     "$XDFTOOL" "$work/Restored.adf" unpack "$extract" >/dev/null
     "$XDFTOOL" "$work/Repo.adf" unpack "$extract" >/dev/null
-    python3 "$ROOT/tests/cross/check_order.py" "$extract/Repo" 2 || fail=1
+    python3 "$ROOT/tests/cross/check_order.py" "$extract/Repo" 3 || fail=1
 
     if [ -f "$extract/Restored/root.txt" ]; then
         if ! grep -q "^root file content$" "$extract/Restored/root.txt"; then

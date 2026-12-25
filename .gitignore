@@ -30,6 +30,7 @@ __pycache__/
 /tests/copperline/boot/C/modify
 /tests/copperline/boot/C/trouble
 /tests/copperline/boot/C/shorten
+/tests/copperline/boot/C/links
 /tests/copperline/source/
 /tests/copperline/repo/
 /tests/copperline/restored/

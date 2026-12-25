@@ -34,8 +34,8 @@ fail=0
 
 echo "--- list ---"
 python3 "$READER" list "$REPO"
-if ! python3 "$READER" list "$REPO" | grep -q "^$SNAPID  5 entries\$"; then
-    echo "FAIL: list output mismatch (want '$SNAPID  5 entries')"
+if ! python3 "$READER" list "$REPO" | grep -q "^$SNAPID  8 entries\$"; then
+    echo "FAIL: list output mismatch (want '$SNAPID  8 entries')"
     fail=1
 fi
 
@@ -48,7 +48,13 @@ if ! echo "$VERIFY_OUT" | grep -q "^Verify $SNAPID (FULL): 2 objects checked, 0 
 fi
 
 echo "--- restore ---"
-python3 "$READER" restore "$REPO" "$DEST"
+RESTORE_OUT=$(python3 "$READER" restore "$REPO" "$DEST")
+echo "$RESTORE_OUT"
+for want in "^Copy: copy of Docs/notes.txt (hard link)\$" "^SKIPPED (hard link to a directory): 'Drawer' -> 'Docs'\$" \
+            "^SKIPPED (soft link): 'Soft' -> '/Docs'\$" ": 2 dirs, 4 files, 2 skipped\$"; do
+    echo "$RESTORE_OUT" | grep -q "$want" || { echo "FAIL: restore output lacks: $want"; fail=1; }
+done
+cmp "$DEST/Copy" "$DEST/Docs/notes.txt" || { echo "FAIL: hard link not restored as a copy"; fail=1; }
 
 if [ ! -f "$DEST/readme.txt" ] || ! grep -q "^Hello from AmiSnap\$" "$DEST/readme.txt"; then
     echo "FAIL: readme.txt content mismatch"
@@ -115,8 +121,8 @@ echo "generated compressed snapshot: $C_SNAPID"
 
 C_LIST_OUT=$(python3 "$READER" list "$C_REPO")
 echo "$C_LIST_OUT"
-if ! echo "$C_LIST_OUT" | grep -q "^$C_SNAPID  6 entries\$"; then
-    echo "FAIL: compressed list output mismatch (want '$C_SNAPID  6 entries')"
+if ! echo "$C_LIST_OUT" | grep -q "^$C_SNAPID  9 entries\$"; then
+    echo "FAIL: compressed list output mismatch (want '$C_SNAPID  9 entries')"
     fail=1
 fi
 
@@ -206,8 +212,8 @@ echo "generated encrypted snapshot: $ENC_SNAPID"
 
 ENC_LIST_OUT=$(printf '%s\n' "$PASSPHRASE" | python3 "$READER" list "$ENC_REPO" 2>/dev/null)
 echo "$ENC_LIST_OUT"
-if ! echo "$ENC_LIST_OUT" | grep -q "^$ENC_SNAPID  5 entries\$"; then
-    echo "FAIL: encrypted list output mismatch (want '$ENC_SNAPID  5 entries')"
+if ! echo "$ENC_LIST_OUT" | grep -q "^$ENC_SNAPID  8 entries\$"; then
+    echo "FAIL: encrypted list output mismatch (want '$ENC_SNAPID  8 entries')"
     fail=1
 fi
 

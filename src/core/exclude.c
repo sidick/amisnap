@@ -261,3 +261,16 @@ int amisnap_exclude_match(const amisnap_exclude_list *list, const char *path, si
     }
     return 0;
 }
+
+int amisnap_exclude_match_below(const amisnap_exclude_list *list, const char *path, size_t path_len,
+                                 size_t from, int is_dir)
+{
+    size_t i;
+
+    if (!list)
+        return 0;
+    for (i = from + 1; i < path_len; i++)
+        if (path[i] == '/' && amisnap_exclude_match(list, path, i, 1))
+            return 1;
+    return amisnap_exclude_match(list, path, path_len, is_dir);
+}

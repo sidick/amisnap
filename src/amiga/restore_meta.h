@@ -77,14 +77,20 @@ void amisnap_restore_meta_apply(const char *path, const amisnap_entry_meta *entr
  * Reconstructs the real path as dest_root + "/" + entry->path (empty
  * entry->path -- format.md's "root itself" -- resolves to dest_root
  * unchanged) and calls amisnap_restore_meta_apply(), accumulating
- * into ctx.totals. Soft/hard link entries never reach here at all
- * (restore.c's own on_entry_restored contract only fires for entries
- * it actually created content/a container for -- see restore.h). */
+ * into ctx.totals. Links don't come here: see restore_link.h. */
 typedef struct {
     const char *dest_root;
     amisnap_restore_meta_result totals;
+    size_t links_copied; /* for the caller's use */
 } amisnap_restore_meta_ctx;
 
 void amisnap_restore_meta_on_entry(void *user, const amisnap_entry_meta *entry);
+
+/* If `path` is there and protected from deletion, takes that away. Returns
+ * nonzero if it did. */
+int amisnap_restore_unprotect(const char *path);
+
+/* restore.h's `unprotect`, with the same `user` as above. */
+int amisnap_restore_meta_unprotect(void *user, const amisnap_entry_meta *entry);
 
 #endif /* AMISNAP_RESTORE_META_H */
