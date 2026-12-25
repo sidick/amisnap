@@ -22,6 +22,7 @@
  * emulator with API-level (not full-system) dos.library coverage
  * (implementation-plan.md's "Stack management" testing section).
  */
+#include <stdint.h>
 #include <stdio.h>
 
 #include "stackswap.h"
@@ -33,7 +34,12 @@
  * plausible same-stack call-frame variance could produce. */
 #define GAP_THRESHOLD 4096
 
-static char *g_inner_sp;
+/* Stored as an integer, not a char *, so later releases of GCC (16's
+ * -Wdangling-pointer, absent in the 6.5.0 toolchain this was written
+ * against) don't flag it: the value is only ever compared numerically
+ * once deep()'s frame is gone, never dereferenced, so there's nothing
+ * actually dangling about holding the address. */
+static uintptr_t g_inner_sp;
 
 static long deep(int n)
 {
@@ -46,7 +52,7 @@ static long deep(int n)
         probe[i] = (char)i;
 
     if (n == 0) {
-        g_inner_sp = (char *)&probe[0];
+        g_inner_sp = (uintptr_t)&probe[0];
         return 0;
     }
     sum = deep(n - 1);
@@ -80,7 +86,7 @@ int main(void)
         return 0;
     }
 
-    diff = (long)(outer_sp - g_inner_sp);
+    diff = (long)((uintptr_t)outer_sp - g_inner_sp);
     if (diff < 0)
         diff = -diff;
 
