@@ -37,6 +37,7 @@
 #include "manifest.h"
 #include "repo_crypto.h"
 #include "repo_header.h"
+#include "repo_manifest.h"
 
 /* "objects/" + 2 fan-out chars + "/" + 64 hex + NUL, generous. */
 #define AMISNAP_OBJECT_KEY_LEN 80
@@ -85,8 +86,10 @@ int amisnap_repo_open_manifest(const amisnap_repo_subkeys *subkeys, const char *
 typedef struct {
     amisnap_backend *be;
     amisnap_manifest_writer mw;
-    uint32_t snap_days, snap_mins, snap_ticks;
-    int have_snap;
+    amisnap_manifest_out out;
+    char snapid[17];                       /* chosen by amisnap_repo_writer_snap() */
+    uint8_t salt[16];
+    int have_salt, have_snap;
     const amisnap_repo_subkeys *subkeys;   /* NULL = CIPHER 0 (plaintext) */
     uint8_t objcomp;                       /* AMISNAP_OBJCOMP_*: from the repo header */
     uint8_t comp_alg;                      /* AMISNAP_COMP_*: preference when FRAMED */
@@ -114,9 +117,17 @@ void amisnap_repo_writer_free(amisnap_repo_writer *rw);
  * mid-snapshot. */
 void amisnap_repo_writer_set_compression(amisnap_repo_writer *rw, uint8_t comp_alg);
 
-/* Forwards to the manifest writer (see manifest.h for the ordering
- * rules this enforces) and additionally remembers the creation
- * DateStamp for amisnap_repo_writer_finish()'s snapshot id. */
+/* 16 fresh random bytes, required before amisnap_repo_writer_snap() when
+ * writing with `subkeys`: the manifest's nonce comes from them. */
+void amisnap_repo_writer_set_salt(amisnap_repo_writer *rw, const uint8_t salt[16]);
+
+/* Chooses the snapshot's id and starts its manifest; the repository must
+ * be locked from here to amisnap_repo_writer_finish().
+ *
+ * The id is the creation DateStamp (format.md "<snapid>": days:u32.
+ * mins:u16.ticks:u16 as 16 lower-case hex characters), or the one just
+ * after the greatest existing id if that is not lower (same tick, or the
+ * clock went backwards), so ids always sort in commit order. */
 int amisnap_repo_writer_snap(amisnap_repo_writer *rw, const amisnap_snap_meta *snap);
 
 int amisnap_repo_writer_volume(amisnap_repo_writer *rw, const amisnap_volume_meta *vol);
@@ -194,16 +205,11 @@ int amisnap_repo_writer_entry(amisnap_repo_writer *rw, const amisnap_entry_meta 
 /* Encodes a DateStamp as a snapid (format.md "<snapid>"). */
 void amisnap_repo_snapid_encode(uint32_t days, uint16_t mins, uint16_t ticks, char out[17]);
 
-/* Commits: finishes the manifest (REC_END + self-hash, per manifest.h),
- * derives the snapshot id from the creation DateStamp passed to
- * amisnap_repo_writer_snap() (format.md "<snapid>": days:u32.mins:u16.
- * ticks:u16 as 16 lower-case hex characters), and writes it to
- * snapshots/<snapid>.mf. If that id is not greater than every existing
- * one (same tick, or the clock went backwards) uses the id just after
- * the greatest, so ids always sort in commit order (format.md). Copies the committed id into snapid_out (a 17-byte buffer:
- * 16 hex characters + NUL). Returns AMISNAP_ERR_MISSING_FIELD if
- * amisnap_repo_writer_snap() was never called, or propagates any
- * writer/backend error. */
+/* Commits: finishes the manifest (REC_END + self-hash, per manifest.h) and
+ * makes it appear as snapshots/<snapid>.mf. Copies the id into snapid_out
+ * (a 17-byte buffer: 16 hex characters + NUL). Returns
+ * AMISNAP_ERR_MISSING_FIELD if amisnap_repo_writer_snap() was never
+ * called, or propagates any writer/backend error. */
 int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17]);
 
 /* Enumerates every successfully-committed snapshot in the repository
@@ -262,6 +268,11 @@ int amisnap_verify_manifest(amisnap_backend *repo, const amisnap_repo_subkeys *s
                              uint8_t objcomp, const char *snapid,
                              const uint8_t *manifest_data, size_t manifest_len,
                              int full, amisnap_verify_result *result);
+
+/* The same, reading the manifest from `repo` as a stream. */
+int amisnap_verify_snapshot(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
+                             uint8_t objcomp, const char *snapid, int full,
+                             amisnap_verify_result *result);
 
 /* --- Repository-wide write lock --- */
 

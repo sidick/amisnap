@@ -29,12 +29,31 @@
 
 /* ---------------------------------------------------------------- writer */
 
+void amisnap_manifest_writer_init_stream(amisnap_manifest_writer *w,
+                                          amisnap_manifest_write_fn write, void *user)
+{
+    memset(w, 0, sizeof(*w));
+    amisnap_buf_init(&w->body);
+    w->write = write;
+    w->user = user;
+    amisnap_blake2s_init(&w->hash, 32);
+}
+
 void amisnap_manifest_writer_init(amisnap_manifest_writer *w)
 {
-    amisnap_buf_init(&w->body);
-    w->entry_count = 0;
-    w->have_snap = 0;
-    w->error = AMISNAP_OK;
+    amisnap_manifest_writer_init_stream(w, NULL, NULL);
+}
+
+#define WRITER_FLUSH (16u * 1024u)
+
+/* After each record: passes the buffer on once it is worth it. */
+static int writer_flush(amisnap_manifest_writer *w, size_t at_least)
+{
+    if (!w->write || w->body.len < at_least) return AMISNAP_OK;
+    amisnap_blake2s_update(&w->hash, w->body.data, w->body.len);
+    w->error = w->write(w->user, w->body.data, w->body.len);
+    w->body.len = 0;
+    return w->error;
 }
 
 void amisnap_manifest_writer_free(amisnap_manifest_writer *w)
@@ -86,7 +105,9 @@ int amisnap_manifest_writer_snap(amisnap_manifest_writer *w, const amisnap_snap_
     if (w->have_snap) { w->error = AMISNAP_ERR_MALFORMED; return w->error; }
 
     amisnap_buf_init(&body);
-    rc = encode_snap_body(&body, snap);
+    rc = amisnap_write_header(&w->body, AMISNAP_FTYPE_MANIFEST, 0);
+    if (rc == AMISNAP_OK)
+        rc = encode_snap_body(&body, snap);
     if (rc == AMISNAP_OK)
         rc = amisnap_buf_field(&w->body, REC_SNAP_TAG, body.data, body.len);
     amisnap_buf_free(&body);
@@ -150,8 +171,8 @@ int amisnap_manifest_writer_volume(amisnap_manifest_writer *w, const amisnap_vol
         rc = amisnap_buf_field(&w->body, REC_VOLUME_TAG, body.data, body.len);
     amisnap_buf_free(&body);
 
-    if (rc != AMISNAP_OK) w->error = rc;
-    return rc;
+    if (rc != AMISNAP_OK) { w->error = rc; return rc; }
+    return writer_flush(w, WRITER_FLUSH);
 }
 
 int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxnamelen,
@@ -183,40 +204,44 @@ int amisnap_manifest_writer_entry(amisnap_manifest_writer *w, const amisnap_entr
     if (rc != AMISNAP_OK) { w->error = rc; return rc; }
 
     w->entry_count++;
-    return AMISNAP_OK;
+    return writer_flush(w, WRITER_FLUSH);
 }
 
 int amisnap_manifest_writer_finish(amisnap_manifest_writer *w, const char *snapid,
                                     amisnap_buf *out)
 {
-    uint8_t countbuf[4];
+    uint8_t countbuf[4], end_hash[32];
     amisnap_buf endbody;
     int rc;
 
     if (w->error != AMISNAP_OK) return w->error;
     if (!w->have_snap) return AMISNAP_ERR_MISSING_FIELD;
 
-    amisnap_buf_init(out);
-    rc = amisnap_write_header(out, AMISNAP_FTYPE_MANIFEST, 0);
+    /* The hash covers everything before REC_END. */
+    rc = writer_flush(w, 1);
     if (rc != AMISNAP_OK) return rc;
-    rc = amisnap_buf_bytes(out, w->body.data, w->body.len);
-    if (rc != AMISNAP_OK) return rc;
-
-    /* Hash covers exactly [header .. body], everything written to
-     * `out` so far -- REC_END hasn't been appended yet. */
-    amisnap_blake2s256(out->data, out->len, w->end_hash);
+    amisnap_blake2s_update(&w->hash, w->body.data, w->body.len);
+    amisnap_blake2s_final(&w->hash, end_hash);
     amisnap_put_be32(countbuf, (uint32_t)w->entry_count);
 
     amisnap_buf_init(&endbody);
     rc = amisnap_buf_field(&endbody, TAG_END_COUNT, countbuf, sizeof(countbuf));
     if (rc == AMISNAP_OK)
-        rc = amisnap_buf_field(&endbody, TAG_END_HASH, w->end_hash, sizeof(w->end_hash));
+        rc = amisnap_buf_field(&endbody, TAG_END_HASH, end_hash, sizeof(end_hash));
     if (rc == AMISNAP_OK)
         rc = amisnap_buf_field(&endbody, TAG_END_SNAPID, snapid, 16);
     if (rc == AMISNAP_OK)
-        rc = amisnap_buf_field(out, REC_END_TAG, endbody.data, endbody.len);
+        rc = amisnap_buf_field(&w->body, REC_END_TAG, endbody.data, endbody.len);
     amisnap_buf_free(&endbody);
-
+    if (rc == AMISNAP_OK) {
+        if (w->write) {
+            rc = w->write(w->user, w->body.data, w->body.len);
+        } else {
+            *out = w->body;
+            amisnap_buf_init(&w->body);
+        }
+    }
+    w->error = rc != AMISNAP_OK ? rc : AMISNAP_ERR_MALFORMED; /* nothing may follow */
     return rc;
 }
 
@@ -324,7 +349,8 @@ static int decode_volume(const uint8_t *value, size_t valuelen, amisnap_volume_m
     return AMISNAP_OK;
 }
 
-static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, uint8_t hash[32])
+static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, uint8_t hash[32],
+                      char snapid[17])
 {
     amisnap_cursor c;
     uint16_t tag;
@@ -345,8 +371,9 @@ static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, ui
             memcpy(hash, fval, 32);
             have_hash = 1;
         } else if (tag == TAG_END_SNAPID) {
-            /* checked by amisnap_manifest_check_snapid(), which knows the name */
+            /* checked by whoever knows the manifest's name */
             if (flen != 16) return AMISNAP_ERR_MALFORMED;
+            memcpy(snapid, fval, 16);
         } else if (tag & AMISNAP_TAG_CRITICAL) {
             return AMISNAP_ERR_CRITICAL_TAG;
         }
@@ -356,138 +383,220 @@ static int decode_end(const uint8_t *value, size_t valuelen, uint32_t *count, ui
     return AMISNAP_OK;
 }
 
-int amisnap_manifest_decode(const uint8_t *data, size_t len, const amisnap_manifest_visitor *visitor)
+void amisnap_manifest_reader_init(amisnap_manifest_reader *r, amisnap_manifest_read_fn read,
+                                   void *user)
 {
-    size_t body_start;
-    uint16_t hdr_flags;
-    amisnap_cursor c;
-    amisnap_content_ref *scratch = NULL;
-    size_t scratch_cap = 0;
-    int seen_snap = 0, seen_end = 0;
-    size_t entry_count = 0;
+    memset(r, 0, sizeof(*r));
+    r->read = read;
+    r->user = user;
+}
+
+void amisnap_manifest_reader_free(amisnap_manifest_reader *r)
+{
+    free(r->owned);
+    free(r->refs);
+    r->owned = NULL;
+    r->refs = NULL;
+}
+
+#define READER_MIN (32u * 1024u)
+
+/* Makes `need` unconsumed bytes available at r->data + r->pos, or as many
+ * as are left. The buffer grows only as bytes arrive, so a damaged length
+ * can't ask for more memory than the manifest is long. */
+static int reader_fill(amisnap_manifest_reader *r, size_t need)
+{
+    while (r->len - r->pos < need && r->read && !r->eof) {
+        size_t have = r->len - r->pos, got;
+        int rc;
+
+        if (r->pos > 0) {
+            memmove(r->owned, r->owned + r->pos, have);
+            r->pos = 0;
+            r->len = have;
+        }
+        if (have == r->cap) {
+            size_t cap = r->cap ? r->cap * 2 : READER_MIN;
+            uint8_t *grown = (uint8_t *)realloc(r->owned, cap);
+
+            if (!grown) return AMISNAP_ERR_NOMEM;
+            r->data = r->owned = grown;
+            r->cap = cap;
+        }
+        rc = r->read(r->user, r->owned + have, r->cap - have, &got);
+        if (rc != AMISNAP_OK) return rc;
+        if (got < r->cap - have) r->eof = 1;
+        r->len += got;
+    }
+    return AMISNAP_OK;
+}
+
+static int decode_volend(const uint8_t *val, size_t vlen, amisnap_manifest_record *rec)
+{
+    amisnap_cursor f;
+    uint16_t tag;
+    const uint8_t *fval;
+    size_t flen;
+    int rc, found = 0;
+
+    amisnap_cursor_init(&f, val, vlen);
+    while ((rc = amisnap_cursor_field(&f, &tag, &fval, &flen)) == 1) {
+        if (tag == TAG_VOL_CAPS) {
+            if (flen != 4) return AMISNAP_ERR_MALFORMED;
+            rec->u.caps.maxnamelen = amisnap_get_be16(fval);
+            rec->u.caps.flags = amisnap_get_be16(fval + 2);
+            found = 1;
+        } else if (tag & AMISNAP_TAG_CRITICAL) {
+            return AMISNAP_ERR_CRITICAL_TAG;
+        }
+    }
+    return rc < 0 ? rc : found;
+}
+
+static int reader_start(amisnap_manifest_reader *r)
+{
+    uint16_t flags;
+    size_t body;
+    int rc = reader_fill(r, 8);
+
+    if (rc != AMISNAP_OK) return rc;
+    rc = amisnap_read_header(r->data + r->pos, r->len - r->pos, AMISNAP_FTYPE_MANIFEST, &flags, &body);
+    if (rc != AMISNAP_OK) return rc;
+    amisnap_blake2s_init(&r->hash, 32);
+    amisnap_blake2s_update(&r->hash, r->data + r->pos, body);
+    r->pos += body;
+    r->started = 1;
+    return AMISNAP_OK;
+}
+
+static int reader_next(amisnap_manifest_reader *r, amisnap_manifest_record *rec)
+{
     int rc;
 
-    rc = amisnap_read_header(data, len, AMISNAP_FTYPE_MANIFEST, &hdr_flags, &body_start);
-    if (rc != AMISNAP_OK) return rc;
-
-    amisnap_cursor_init(&c, data + body_start, len - body_start);
+    if (!r->started && (rc = reader_start(r)) != AMISNAP_OK) return rc;
 
     for (;;) {
-        size_t rec_start = body_start + c.pos;
+        amisnap_cursor c;
         uint16_t tag;
         const uint8_t *val;
         size_t vlen;
-        int r = amisnap_cursor_field(&c, &tag, &val, &vlen);
 
-        if (r == 0) break;
-        if (r < 0) { rc = r; goto out; }
+        rc = reader_fill(r, 6);
+        if (rc != AMISNAP_OK) return rc;
+        if (r->len == r->pos) break;
+        if (r->seen_end) return AMISNAP_ERR_MALFORMED; /* nothing may follow REC_END */
+        if (r->len - r->pos >= 6) {
+            uint32_t n = amisnap_get_be32(r->data + r->pos + 2);
 
-        if (!seen_snap && tag != REC_SNAP_TAG) { rc = AMISNAP_ERR_MISSING_FIELD; goto out; }
-        if (seen_end) { rc = AMISNAP_ERR_MALFORMED; goto out; } /* nothing may follow REC_END */
+            if (n > 0xFFFFFFFFu - 6) return AMISNAP_ERR_TRUNCATED; /* 32-bit size_t */
+            rc = reader_fill(r, 6 + (size_t)n);
+            if (rc != AMISNAP_OK) return rc;
+        }
+        amisnap_cursor_init(&c, r->data + r->pos, r->len - r->pos);
+        rc = amisnap_cursor_field(&c, &tag, &val, &vlen);
+        if (rc < 0) return rc;
+
+        if (!r->seen_snap && tag != REC_SNAP_TAG) return AMISNAP_ERR_MISSING_FIELD;
+        if (tag != REC_END_TAG)
+            amisnap_blake2s_update(&r->hash, r->data + r->pos, c.pos);
+        r->pos += c.pos;
 
         switch (tag) {
-        case REC_SNAP_TAG: {
-            amisnap_snap_meta snap;
-            if (seen_snap) { rc = AMISNAP_ERR_MALFORMED; goto out; }
-            rc = decode_snap(val, vlen, &snap);
-            if (rc != AMISNAP_OK) goto out;
-            seen_snap = 1;
-            if (visitor->on_snap) {
-                rc = visitor->on_snap(visitor->user, &snap);
-                if (rc != 0) goto out;
-            }
-            break;
-        }
-        case REC_VOLUME_TAG: {
-            amisnap_volume_meta vol;
-            rc = decode_volume(val, vlen, &vol);
-            if (rc != AMISNAP_OK) goto out;
-            if (visitor->on_volume) {
-                rc = visitor->on_volume(visitor->user, &vol);
-                if (rc != 0) goto out;
-            }
-            break;
-        }
+        case REC_SNAP_TAG:
+            if (r->seen_snap) return AMISNAP_ERR_MALFORMED;
+            rc = decode_snap(val, vlen, &rec->u.snap);
+            if (rc != AMISNAP_OK) return rc;
+            r->seen_snap = 1;
+            rec->kind = AMISNAP_MREC_SNAP;
+            return 1;
+        case REC_VOLUME_TAG:
+            rc = decode_volume(val, vlen, &rec->u.volume);
+            if (rc != AMISNAP_OK) return rc;
+            rec->kind = AMISNAP_MREC_VOLUME;
+            return 1;
         case AMISNAP_REC_ENTRY_TAG: {
-            amisnap_entry_meta entry;
-            /* Sized from this record's own vlen, not a fixed cap: each
-             * E_CONTENT field costs at least 6 bytes of tag/length
-             * framing plus its fixed 40-byte value (tlv.h's
-             * amisnap_cursor_field), so this entry can never carry more
-             * than vlen/46 of them -- a real, physical upper bound
-             * already enforced by the manifest's own validated length,
-             * not a value this code is trusting from the file. A large
-             * file chunked into many refs (format.md's CHUNK_SIZE is
-             * 256KiB, so >1GiB already needed more than the old fixed
-             * 4096-ref scratch) decodes correctly instead of the whole
-             * manifest failing AMISNAP_ERR_MALFORMED after a successful
-             * SNAPSHOT. scratch only ever grows across entries in one
-             * decode call, matching repo.c's own writer-side
-             * amisnap_repo_writer_file_chunked() grow-only pattern. */
+            /* Each E_CONTENT takes 46 bytes, so this record can't hold more
+             * than that many: a bound, and no fixed limit on a file's size. */
             size_t need = vlen / 46 + 1;
-            if (need > scratch_cap) {
-                amisnap_content_ref *newscratch =
-                    (amisnap_content_ref *)realloc(scratch, need * sizeof(*newscratch));
-                if (!newscratch) { rc = AMISNAP_ERR_NOMEM; goto out; }
-                scratch = newscratch;
-                scratch_cap = need;
-            }
-            rc = amisnap_meta_decode_entry(val, vlen, &entry, scratch, scratch_cap);
-            if (rc != AMISNAP_OK) goto out;
-            entry_count++;
-            if (visitor->on_entry) {
-                rc = visitor->on_entry(visitor->user, &entry);
-                if (rc != 0) goto out;
-            }
-            break;
-        }
-        case REC_VOLEND_TAG: {
-            amisnap_cursor f;
-            uint16_t ftag;
-            const uint8_t *fval;
-            size_t flen;
 
-            amisnap_cursor_init(&f, val, vlen);
-            while ((rc = amisnap_cursor_field(&f, &ftag, &fval, &flen)) == 1) {
-                if (ftag == TAG_VOL_CAPS) {
-                    if (flen != 4) { rc = AMISNAP_ERR_MALFORMED; goto out; }
-                    if (visitor->on_volume_end) {
-                        rc = visitor->on_volume_end(visitor->user, amisnap_get_be16(fval),
-                                                    amisnap_get_be16(fval + 2));
-                        if (rc != 0) goto out;
-                    }
-                } else if (ftag & AMISNAP_TAG_CRITICAL) {
-                    rc = AMISNAP_ERR_CRITICAL_TAG;
-                    goto out;
-                }
+            if (need > r->refs_cap) {
+                amisnap_content_ref *grown =
+                    (amisnap_content_ref *)realloc(r->refs, need * sizeof(*grown));
+                if (!grown) return AMISNAP_ERR_NOMEM;
+                r->refs = grown;
+                r->refs_cap = need;
             }
-            if (rc != 0) goto out;
-            break;
+            rc = amisnap_meta_decode_entry(val, vlen, &rec->u.entry, r->refs, r->refs_cap);
+            if (rc != AMISNAP_OK) return rc;
+            r->entry_count++;
+            rec->kind = AMISNAP_MREC_ENTRY;
+            return 1;
         }
+        case REC_VOLEND_TAG:
+            rc = decode_volend(val, vlen, rec);
+            if (rc < 0) return rc;
+            if (rc == 0) break;
+            rec->kind = AMISNAP_MREC_CAPS;
+            return 1;
         case REC_END_TAG: {
-            uint32_t end_count;
-            uint8_t end_hash[32], computed[32];
+            uint32_t count;
+            uint8_t want[32], got[32];
 
-            rc = decode_end(val, vlen, &end_count, end_hash);
-            if (rc != AMISNAP_OK) goto out;
-            if (end_count != (uint32_t)entry_count) { rc = AMISNAP_ERR_MALFORMED; goto out; }
-
-            amisnap_blake2s256(data, rec_start, computed);
-            if (memcmp(computed, end_hash, 32) != 0) { rc = AMISNAP_ERR_HASH_MISMATCH; goto out; }
-
-            seen_end = 1;
+            rc = decode_end(val, vlen, &count, want, r->end_snapid);
+            if (rc != AMISNAP_OK) return rc;
+            if (count != (uint32_t)r->entry_count) return AMISNAP_ERR_MALFORMED;
+            amisnap_blake2s_final(&r->hash, got);
+            if (memcmp(got, want, 32) != 0) return AMISNAP_ERR_HASH_MISMATCH;
+            r->seen_end = 1;
             break;
         }
         default:
-            if (tag & AMISNAP_TAG_CRITICAL) { rc = AMISNAP_ERR_CRITICAL_TAG; goto out; }
+            if (tag & AMISNAP_TAG_CRITICAL) return AMISNAP_ERR_CRITICAL_TAG;
             break;
         }
     }
+    return r->seen_snap && r->seen_end ? 0 : AMISNAP_ERR_MISSING_FIELD;
+}
 
-    rc = (!seen_snap || !seen_end) ? AMISNAP_ERR_MISSING_FIELD : AMISNAP_OK;
+int amisnap_manifest_reader_next(amisnap_manifest_reader *r, amisnap_manifest_record *rec)
+{
+    if (!r->done) {
+        int rc = reader_next(r, rec);
 
-out:
-    free(scratch);
+        if (rc == 1) return 1;
+        r->done = 1;
+        r->result = rc;
+    }
+    return r->result;
+}
+
+int amisnap_manifest_visit_record(const amisnap_manifest_visitor *v,
+                                   const amisnap_manifest_record *rec)
+{
+    switch (rec->kind) {
+    case AMISNAP_MREC_SNAP:   return v->on_snap ? v->on_snap(v->user, &rec->u.snap) : 0;
+    case AMISNAP_MREC_VOLUME: return v->on_volume ? v->on_volume(v->user, &rec->u.volume) : 0;
+    case AMISNAP_MREC_ENTRY:  return v->on_entry ? v->on_entry(v->user, &rec->u.entry) : 0;
+    case AMISNAP_MREC_CAPS:   return v->on_volume_end ? v->on_volume_end(v->user, rec->u.caps.maxnamelen,
+                                                                          rec->u.caps.flags) : 0;
+    }
+    return 0;
+}
+
+int amisnap_manifest_decode(const uint8_t *data, size_t len, const amisnap_manifest_visitor *visitor)
+{
+    amisnap_manifest_reader r;
+    amisnap_manifest_record rec;
+    int rc;
+
+    amisnap_manifest_reader_init(&r, NULL, NULL);
+    r.data = data;
+    r.len = len;
+    while ((rc = amisnap_manifest_reader_next(&r, &rec)) == 1) {
+        rc = amisnap_manifest_visit_record(visitor, &rec);
+        if (rc != 0) break;
+    }
+    amisnap_manifest_reader_free(&r);
     return rc;
 }
 

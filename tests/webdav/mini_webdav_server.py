@@ -127,6 +127,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self._respond(404)
 
+    def do_MOVE(self):
+        self._read_body()
+        src = self._fs_path()
+        if "://" not in self.headers["Destination"]:
+            self._respond(400)  # as Apache mod_dav does
+            return
+        self.path = urllib.parse.urlsplit(self.headers["Destination"]).path
+        dst = self._fs_path()
+        if not os.path.exists(src):
+            self._respond(404)
+        elif not os.path.isdir(os.path.dirname(dst)):
+            self._respond(409)
+        else:
+            existed = os.path.exists(dst)
+            if existed and self.headers.get("Overwrite", "T") == "F":
+                self._respond(412)
+                return
+            os.replace(src, dst)
+            self._respond(204 if existed else 201)
+
     def do_MKCOL(self):
         self._read_body()
         fs_path = self._fs_path()

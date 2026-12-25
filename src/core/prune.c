@@ -5,8 +5,9 @@
 
 #include "manifest.h"
 #include "prune.h"
-#include "index.h"
+#include "base.h"
 #include "repo.h"
+#include "repo_manifest.h"
 
 #define SNAPID_KEY_LEN 32   /* "snapshots/" + 16 + ".mf" + NUL, generous */
 
@@ -108,8 +109,6 @@ typedef struct {
 static void mark_snap_cb(void *user, const char *snapid)
 {
     mark_snap_ctx *msc = (mark_snap_ctx *)user;
-    char key[SNAPID_KEY_LEN];
-    amisnap_buf mf, plaintext;
     amisnap_manifest_visitor v;
     mark_ctx mc;
     int rc;
@@ -118,22 +117,13 @@ static void mark_snap_cb(void *user, const char *snapid)
         return; /* already failed elsewhere in this pass -- stop doing work */
 
     msc->seen++;
-    snprintf(key, sizeof(key), "snapshots/%s.mf", snapid);
-    rc = amisnap_backend_get(msc->repo, key, &mf);
-    if (rc != AMISNAP_OK) { msc->status = rc; return; }
-
-    rc = amisnap_repo_open_manifest(msc->subkeys, snapid, mf.data, mf.len, &plaintext);
-    amisnap_buf_free(&mf);
-    if (rc != AMISNAP_OK) { msc->status = rc; return; }
-
     mc.hs = msc->hs;
     mc.status = AMISNAP_OK;
     memset(&v, 0, sizeof(v));
     v.user = &mc;
     v.on_entry = mark_on_entry;
 
-    rc = amisnap_manifest_decode(plaintext.data, plaintext.len, &v);
-    amisnap_buf_free(&plaintext);
+    rc = amisnap_repo_manifest_visit(msc->repo, msc->subkeys, snapid, &v);
     if (rc != AMISNAP_OK) msc->status = rc;
 }
 
@@ -300,6 +290,23 @@ typedef struct {
     size_t seen;
 } source_group;
 
+typedef struct {
+    uint8_t *data;
+    size_t len;
+} root_copy;
+
+static int copy_first_root(void *user, const amisnap_volume_meta *vol)
+{
+    root_copy *r = (root_copy *)user;
+
+    if (r->data) return 0;
+    r->data = (uint8_t *)malloc(vol->vol_root_len + 1);
+    if (!r->data) return AMISNAP_ERR_NOMEM;
+    memcpy(r->data, vol->vol_root, vol->vol_root_len);
+    r->len = vol->vol_root_len;
+    return 0;
+}
+
 int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
                              const char (*ids)[17], size_t count, size_t keep,
                              unsigned char *del, size_t *bad)
@@ -314,42 +321,37 @@ int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *s
         return AMISNAP_OK;
 
     for (i = count; i-- > 0; ) { /* newest first */
-        char key[SNAPID_KEY_LEN];
-        amisnap_buf raw, mf;
-        const uint8_t *root;
-        size_t root_len;
+        root_copy root;
+        amisnap_manifest_visitor v;
 
-        snprintf(key, sizeof(key), "snapshots/%s.mf", ids[i]);
-        rc = amisnap_backend_get(repo, key, &raw);
-        if (rc == AMISNAP_OK) {
-            rc = amisnap_repo_open_manifest(subkeys, ids[i], raw.data, raw.len, &mf);
-            amisnap_buf_free(&raw);
-        }
-        if (rc != AMISNAP_OK) { *bad = i; break; }
-        rc = amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len);
-        if (rc != AMISNAP_OK) { amisnap_buf_free(&mf); *bad = i; break; }
+        memset(&root, 0, sizeof(root));
+        memset(&v, 0, sizeof(v));
+        v.user = &root;
+        v.on_volume = copy_first_root;
+        /* All of it, to be sure of a manifest that decides what is deleted. */
+        rc = amisnap_repo_manifest_visit(repo, subkeys, ids[i], &v);
+        if (rc == AMISNAP_OK && !root.data) rc = AMISNAP_ERR_NOT_FOUND;
+        if (rc != AMISNAP_OK) { free(root.data); *bad = i; break; }
 
         for (g = 0; g < ngroups; g++)
-            if (amisnap_same_source(groups[g].root, groups[g].root_len, root, root_len))
+            if (amisnap_same_source(groups[g].root, groups[g].root_len, root.data, root.len))
                 break;
         if (g == ngroups) {
             source_group *grown = (source_group *)realloc(groups, (ngroups + 1) * sizeof(*grown));
-            uint8_t *copy = (uint8_t *)malloc(root_len ? root_len : 1);
 
-            if (grown) groups = grown;
-            if (!grown || !copy) {
-                free(copy);
-                amisnap_buf_free(&mf);
+            if (!grown) {
+                free(root.data);
                 rc = AMISNAP_ERR_NOMEM;
                 break;
             }
-            memcpy(copy, root, root_len);
-            groups[g].root = copy;
-            groups[g].root_len = root_len;
+            groups = grown;
+            groups[g].root = root.data;
+            groups[g].root_len = root.len;
             groups[g].seen = 0;
             ngroups++;
+        } else {
+            free(root.data);
         }
-        amisnap_buf_free(&mf);
         if (++groups[g].seen > keep)
             del[i] = 1;
     }

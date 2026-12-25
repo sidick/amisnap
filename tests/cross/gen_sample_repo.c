@@ -165,6 +165,7 @@ int main(int argc, char **argv)
     }
 
     amisnap_repo_writer_init(&rw, &be, subkeys);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"not random: test"); /* reproducible */
     if (framed)
         amisnap_repo_writer_set_compression(&rw, AMISNAP_COMP_LZ4);
 

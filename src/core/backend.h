@@ -90,6 +90,10 @@ typedef struct {
     int (*put_finish)(amisnap_backend *be, void *handle);
     void (*put_abort)(amisnap_backend *be, void *handle);
 
+    /* 1 if a put_begin() handle may be left alone for hours. Not so over a
+     * network: a server drops an upload that stalls. */
+    int put_may_wait;
+
     /* Streaming counterpart to `get`. get_begin() returns
      * AMISNAP_ERR_NOT_FOUND for a missing key. get_read() fills `dst` with
      * `want` bytes, fewer only at the end of the object. get_end() frees

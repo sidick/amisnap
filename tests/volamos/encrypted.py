@@ -63,6 +63,15 @@ def run(argv, passphrase, limit=120):
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out.decode("latin-1")
 
 
+def damage_only_manifest(repo, offset):
+    (name,) = os.listdir(os.path.join(repo, "snapshots"))
+    with open(os.path.join(repo, "snapshots", name), "r+b") as f:
+        f.seek(offset, os.SEEK_END)
+        byte = f.read(1)[0]
+        f.seek(offset, os.SEEK_END)
+        f.write(bytes([byte ^ 1]))
+
+
 def main():
     binary, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     src, repo, dest = (os.path.join(work, d) for d in ("src", "repo", "dest"))
@@ -95,9 +104,31 @@ def main():
           r"4 dirs, 7 files \(7 unchanged, 0 failed\)")
     check("wrong passphrase", amisnap("ACTION=LIST"), 20, "cannot unlock", b"wrong")
     check("PRUNE", amisnap("ACTION=PRUNE", "KEEP_LAST=1"), 0, "1 snapshots, 0 objects")
+    # A damaged base must not reach the new snapshot. Here the MAC fails on
+    # the first block, before anything was used.
+    damage_only_manifest(repo, -1)
+    check("SNAPSHOT, damaged base", amisnap("ACTION=SNAPSHOT", "SOURCE=Src:"), 0,
+          r"(?s)could not use previous snapshot.*4 dirs, 7 files \(0 unchanged, 0 failed\)")
+    if os.listdir(os.path.join(repo, "tmp")):
+        failed.append("tmp")
+        print("FAIL: left in tmp/: %r" % os.listdir(os.path.join(repo, "tmp")))
     check("VERIFY FULL", amisnap("ACTION=VERIFY", "FULL"), 0,
           "6 objects checked, 0 missing, 0 corrupt")
     check("reader restore", [sys.executable, READER, "restore", repo, dest], 0, "")
+
+    # In a plain repository END_HASH is what fails, after every entry has been
+    # copied from the base: the snapshot must start again without it.
+    plain = os.path.join(work, "plain")
+    os.makedirs(plain)
+    argv = ["volamos", "--cpu", "68020", "-V", "Src:" + src, "-V", "Repo:" + plain, binary,
+            "ACTION=SNAPSHOT", "SOURCE=Src:", "REPO=Repo:"]
+    check("plain SNAPSHOT", argv, 0, r"4 dirs, 7 files \(\d unchanged, 0 failed\)")
+    damage_only_manifest(plain, -40)
+    check("plain SNAPSHOT, damaged base", argv, 0,
+          r"(?s)is damaged -- starting again.*4 dirs, 7 files \(0 unchanged, 0 failed\)")
+    if os.listdir(os.path.join(plain, "tmp")):
+        failed.append("tmp")
+        print("FAIL: left in tmp/: %r" % os.listdir(os.path.join(plain, "tmp")))
 
     for name, data in FILES.items():
         try:

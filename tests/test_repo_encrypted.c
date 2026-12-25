@@ -73,6 +73,7 @@ void run_repo_encrypted_tests(void)
     TEST_CHECK(amisnap_backend_dir_open(TESTDIR, &be) == AMISNAP_OK);
 
     amisnap_repo_writer_init(&rw, &be, &sk);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
 
     memset(&snap, 0, sizeof(snap));
     snap.created_days = 2000; snap.created_mins = 5; snap.created_ticks = 5;
@@ -224,7 +225,7 @@ void run_repo_encrypted_tests(void)
 #define NONCEDIR "build/test-repo-encrypted-nonce"
 
 static void small_snapshot(amisnap_backend *be, const amisnap_repo_subkeys *sk, uint32_t ticks,
-                           const char *comment, char snapid[17], uint8_t nonce[AMISNAP_REPO_NONCE_SIZE])
+                           const char *comment, const char *salt, char snapid[17], uint8_t nonce[AMISNAP_REPO_NONCE_SIZE])
 {
     amisnap_repo_writer rw;
     amisnap_snap_meta snap;
@@ -232,6 +233,7 @@ static void small_snapshot(amisnap_backend *be, const amisnap_repo_subkeys *sk, 
     char key[40];
 
     amisnap_repo_writer_init(&rw, be, sk);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)salt);
     memset(&snap, 0, sizeof(snap));
     snap.created_ticks = ticks; /* day 0: a clock that was never set */
     snap.has_comment = 1;
@@ -261,13 +263,22 @@ void run_manifest_nonce_tests(void)
     amisnap_repo_derive_subkeys(key, &sk);
     TEST_CHECK(system("rm -rf " NONCEDIR) == 0);
     TEST_CHECK(amisnap_backend_dir_open(NONCEDIR, &be) == AMISNAP_OK);
-    small_snapshot(&be, &sk, 500, "first", id0, n0);
-    small_snapshot(&be, &sk, 100, "second", id1, n1);
+    small_snapshot(&be, &sk, 500, "first", "aaaaaaaaaaaaaaaa", id0, n0);
+    small_snapshot(&be, &sk, 100, "second", "bbbbbbbbbbbbbbbb", id1, n1);
     ids[0] = id1;
     TEST_CHECK(amisnap_prune_execute(&be, &sk, ids, 1, &pr) == AMISNAP_OK);
-    small_snapshot(&be, &sk, 200, "third!", id2, n2);
+    small_snapshot(&be, &sk, 200, "third!", "cccccccccccccccc", id2, n2);
     TEST_CHECK(strcmp(id1, id2) == 0); /* the premise */
     TEST_CHECK(memcmp(n1, n2, sizeof(n1)) != 0);
+    {
+        amisnap_repo_writer rw; /* no salt: refused, not written with a fixed nonce */
+        amisnap_snap_meta snap;
+
+        memset(&snap, 0, sizeof(snap));
+        amisnap_repo_writer_init(&rw, &be, &sk);
+        TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_ERR_MISSING_FIELD);
+        amisnap_repo_writer_free(&rw);
+    }
     amisnap_backend_close(&be);
 }
 
@@ -305,6 +316,7 @@ void run_prune_encrypted_tests(void)
         amisnap_entry_meta e;
 
         amisnap_repo_writer_init(&rw, &be, &sk);
+        amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
         memset(&snap, 0, sizeof(snap));
         snap.created_days = 3000; snap.created_mins = 1; snap.created_ticks = 1;
         TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
@@ -330,6 +342,7 @@ void run_prune_encrypted_tests(void)
         amisnap_entry_meta e;
 
         amisnap_repo_writer_init(&rw, &be, &sk);
+        amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
         memset(&snap, 0, sizeof(snap));
         snap.created_days = 3001; snap.created_mins = 1; snap.created_ticks = 1;
         TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);

@@ -43,13 +43,13 @@ void amisnap_repo_object_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE]
 }
 
 void amisnap_repo_manifest_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE],
-                                  const uint8_t end_hash[32], const uint8_t snapid[16],
+                                  const uint8_t salt[16], const uint8_t snapid[16],
                                   uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE])
 {
     uint8_t full[32];
     amisnap_blake2s_ctx ctx;
     amisnap_blake2s_init_key(&ctx, 32, subkey_nonce, AMISNAP_REPO_KEY_SIZE);
-    amisnap_blake2s_update(&ctx, end_hash, 32);
+    amisnap_blake2s_update(&ctx, salt, 16);
     amisnap_blake2s_update(&ctx, snapid, 16);
     amisnap_blake2s_final(&ctx, full);
     memcpy(nonce_out, full, AMISNAP_REPO_NONCE_SIZE);

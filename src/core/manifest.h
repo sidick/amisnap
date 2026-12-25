@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "blake2s.h"
 #include "meta.h"
 #include "tlv.h"
 
@@ -64,10 +65,15 @@ typedef struct {
 
 /* --- Writer --- */
 
+/* Takes the next `len` bytes of the manifest. */
+typedef int (*amisnap_manifest_write_fn)(void *user, const void *data, size_t len);
+
 typedef struct {
-    amisnap_buf body;   /* accumulates records after the common header */
+    amisnap_buf body;   /* what `write` hasn't had yet; all of it if there is none */
+    amisnap_manifest_write_fn write;
+    void *user;
+    amisnap_blake2s_ctx hash; /* of what `write` has had */
     size_t entry_count;
-    uint8_t end_hash[32]; /* set by amisnap_manifest_writer_finish() */
     int have_snap;
     int error;          /* sticky: once non-zero, further calls are no-ops
                           * that return it unchanged; amisnap_manifest_
@@ -75,6 +81,9 @@ typedef struct {
 } amisnap_manifest_writer;
 
 void amisnap_manifest_writer_init(amisnap_manifest_writer *w);
+/* Hands the manifest to `write` in pieces as it grows. */
+void amisnap_manifest_writer_init_stream(amisnap_manifest_writer *w,
+                                          amisnap_manifest_write_fn write, void *user);
 void amisnap_manifest_writer_free(amisnap_manifest_writer *w);
 
 /* Call exactly once, before any volume/entry (format.md "Manifest":
@@ -98,9 +107,10 @@ int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxn
  * "Limits", not retry into the same writer). */
 int amisnap_manifest_writer_entry(amisnap_manifest_writer *w, const amisnap_entry_meta *entry);
 
-/* Writes the common header, the accumulated body, and REC_END (entry
- * count + a BLAKE2s-256 self-hash over everything before it) into a
- * fresh buffer at *out (caller owns it: amisnap_buf_free() when done).
+/* Adds REC_END (entry count + a BLAKE2s-256 self-hash over everything
+ * before it). The manifest is then at *out (caller owns it:
+ * amisnap_buf_free() when done), or, when streaming, has all been written
+ * and `out` is not used.
  * Returns AMISNAP_ERR_MISSING_FIELD if amisnap_manifest_writer_snap()
  * was never called, or propagates any earlier latched failure.
  * `snapid` (16 characters) goes into END_SNAPID. */
@@ -154,5 +164,51 @@ typedef struct {
  * ERR_HASH_MISMATCH if END_HASH doesn't match. A manifest failing any
  * of these MUST be treated as absent/corrupt, never partially trusted. */
 int amisnap_manifest_decode(const uint8_t *data, size_t len, const amisnap_manifest_visitor *visitor);
+
+/* --- Reader (stream) --- */
+
+enum { AMISNAP_MREC_SNAP = 1, AMISNAP_MREC_VOLUME, AMISNAP_MREC_ENTRY, AMISNAP_MREC_CAPS };
+
+/* One record. Its pointers are valid until the next one is read. */
+typedef struct {
+    int kind; /* AMISNAP_MREC_* */
+    union {
+        amisnap_snap_meta snap;
+        amisnap_volume_meta volume;
+        amisnap_entry_meta entry;
+        struct { uint16_t maxnamelen, flags; } caps;
+    } u;
+} amisnap_manifest_record;
+
+/* Fills `dst` with `want` bytes, fewer only at the end. */
+typedef int (*amisnap_manifest_read_fn)(void *user, void *dst, size_t want, size_t *got);
+
+typedef struct {
+    amisnap_manifest_read_fn read; /* NULL: all of it is at `data` already */
+    void *user;
+    const uint8_t *data;
+    size_t pos, len;
+    uint8_t *owned;                /* == data when `read` is used */
+    size_t cap;
+    amisnap_content_ref *refs;
+    size_t refs_cap;
+    amisnap_blake2s_ctx hash;
+    size_t entry_count;
+    char end_snapid[17];           /* END_SNAPID, "" if absent, once at the end */
+    int eof, started, seen_snap, seen_end, done, result;
+} amisnap_manifest_reader;
+
+void amisnap_manifest_reader_init(amisnap_manifest_reader *r, amisnap_manifest_read_fn read,
+                                   void *user);
+void amisnap_manifest_reader_free(amisnap_manifest_reader *r);
+
+/* Returns 1 with *rec set, 0 at the end of a manifest that passed all of
+ * amisnap_manifest_decode()'s checks, or an error (which then repeats).
+ * END_HASH comes last, so records are handed out before it is checked. */
+int amisnap_manifest_reader_next(amisnap_manifest_reader *r, amisnap_manifest_record *rec);
+
+/* Calls the visitor's callback for `rec`, if it has one. */
+int amisnap_manifest_visit_record(const amisnap_manifest_visitor *v,
+                                   const amisnap_manifest_record *rec);
 
 #endif /* AMISNAP_MANIFEST_H */

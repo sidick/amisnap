@@ -41,6 +41,8 @@ typedef struct {
     mock_col *cols;
     size_t col_count, col_cap;
     char last_auth[256]; /* last Authorization header value seen, "" if none */
+    const char *move_scheme; /* the server's idea of its own scheme */
+    int moves;
     int require_auth;    /* if set, every request without a valid Authorization is rejected 401 */
 } mock_server;
 
@@ -180,6 +182,43 @@ static void mock_serve(mock_server *srv, const char *method, const char *path,
             amisnap_buf_bytes(&resp_body, f->data, f->len);
             status = "200 OK";
         }
+    } else if (strcmp(method, "MOVE") == 0) {
+        mock_file *f = mock_file_find(srv, path), *old;
+
+        srv->moves++;
+        if (depth && srv->move_scheme) { /* NULL: a bare path is wanted */
+            size_t n = strlen(srv->move_scheme);
+            if (strncmp(depth, srv->move_scheme, n) != 0 || strncmp(depth + n, "example.com/", 12) != 0) {
+                f = NULL;
+                depth = NULL;
+                status = "502 Bad Gateway";
+            } else {
+                depth += n + 11;
+            }
+        } else if (depth && depth[0] != '/') {
+            f = NULL;
+            depth = NULL;
+            status = "400 Bad Request";
+        }
+        if (status[0] != '2') {
+            /* refused */
+        } else if (!f || !depth) { /* `depth` carries Destination here */
+            status = "404 Not Found";
+        } else {
+            old = mock_file_find(srv, depth);
+            if (old) {
+                amisnap_buf del;
+                amisnap_buf_init(&del);
+                mock_serve(srv, "DELETE", depth, auth, &del, &resp_body, NULL);
+                amisnap_buf_free(&resp_body);
+                amisnap_buf_init(&resp_body);
+                f = mock_file_find(srv, path);
+            }
+            free(f->path);
+            f->path = (char *)malloc(strlen(depth) + 1);
+            strcpy(f->path, depth);
+            status = old ? "204 No Content" : "201 Created";
+        }
     } else if (strcmp(method, "DELETE") == 0) {
         mock_file *f = mock_file_find(srv, path);
         if (f) {
@@ -289,7 +328,7 @@ static void mock_process_if_ready(amisnap_transport *t, mock_conn *c)
     const unsigned char *req = c->request.data;
     size_t req_len = c->request.len;
     const unsigned char *hdr_end;
-    char method[16], path[512], depth[8], auth[256];
+    char method[16], path[512], depth[512], auth[256];
     size_t method_len, path_len;
     const unsigned char *p, *line_end;
     long content_length = -1;
@@ -337,6 +376,9 @@ static void mock_process_if_ready(amisnap_transport *t, mock_conn *c)
                 if (vlen >= sizeof(depth)) vlen = sizeof(depth) - 1;
                 memcpy(depth, hp + 7, vlen);
                 depth[vlen] = '\0';
+            } else if (hl_len > 13 && hl_len < 500 && strncasecmp((const char *)hp, "Destination: ", 13) == 0) {
+                memcpy(depth, hp + 13, hl_len - 13);
+                depth[hl_len - 13] = '\0';
             } else if (hl_len > 15 && strncasecmp((const char *)hp, "Authorization:", 14) == 0) {
                 size_t vlen = hl_len - 15;
                 if (vlen >= sizeof(auth)) vlen = sizeof(auth) - 1;
@@ -587,6 +629,46 @@ static void run_streaming_upload_tests(void)
     mock_server_free(&srv);
 }
 
+/* However the server knows itself, the upload must get its final name. */
+static void run_move_tests(void)
+{
+    static const struct { int tls; const char *scheme; int moves; } cases[] = {
+        { 0, "http://", 1 }, { 1, "https://", 1 }, { 1, "http://", 2 }, { 0, "https://", 2 }, { 0, NULL, 3 }
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        mock_server srv;
+        amisnap_transport t;
+        amisnap_backend be;
+        amisnap_webdav_config cfg;
+        amisnap_buf got;
+        void *h;
+
+        mock_server_init(&srv);
+        srv.move_scheme = cases[i].scheme;
+        t.ops = &mock_ops;
+        t.ctx = &srv;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.host = "example.com";
+        cfg.port = 80;
+        cfg.base_path = "/dav";
+        cfg.tls = cases[i].tls;
+        TEST_CHECK(amisnap_backend_webdav_open(&cfg, &t, &be) == AMISNAP_OK);
+        TEST_CHECK(amisnap_backend_put_begin(&be, "snapshots/a.mf", &h) == AMISNAP_OK);
+        TEST_CHECK(amisnap_backend_put_append(&be, h, "hello", 5) == AMISNAP_OK);
+        TEST_CHECK(amisnap_backend_exists(&be, "snapshots/a.mf") == 0);
+        TEST_CHECK(amisnap_backend_put_finish(&be, h) == AMISNAP_OK);
+        TEST_CHECK(srv.moves == cases[i].moves);
+        TEST_CHECK(amisnap_backend_get(&be, "snapshots/a.mf", &got) == AMISNAP_OK);
+        TEST_CHECK(got.len == 5 && memcmp(got.data, "hello", 5) == 0);
+        amisnap_buf_free(&got);
+        TEST_CHECK(amisnap_backend_exists(&be, "tmp/a.mf") == 0);
+        amisnap_backend_close(&be);
+        mock_server_free(&srv);
+    }
+}
+
 static void run_auth_tests(void)
 {
     mock_server srv;
@@ -681,6 +763,7 @@ void run_webdav_tests(void)
     run_basic_roundtrip_tests();
     run_list_tests();
     run_streaming_upload_tests();
+    run_move_tests();
     run_auth_tests();
     run_url_parse_tests();
 }

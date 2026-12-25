@@ -11,12 +11,9 @@
 # tree wrapped in C:timeit (which brackets it with DateStamp() reads and
 # logs the elapsed emulated time -- accurate regardless of host wall-
 # clock/warp-speed pacing, since Copperline's core is cycle-accurate).
-# AmiSnap has no archive-bit change-detection wired into cmd_snapshot
-# yet (implementation-plan.md's index.c module exists but isn't called
-# from the CLI) -- this run is exactly the "without archive-bit help"
-# case the gate describes: a full re-scan/re-hash/re-write of every
-# file, relying only on repo.c's own content-addressed dedup to skip
-# redundant object uploads.
+# Every file is recognized as unchanged from the first snapshot's manifest,
+# so this measures the scan, the merge with that manifest and writing the
+# new one, not reading or hashing files.
 #
 # Prereqs: same as run.sh (copperline + a staged Kickstart ROM), plus
 # the bulkstage/timeit fixtures (`make copperline-fixtures`).

@@ -12,6 +12,7 @@ typedef struct {
     amisnap_transport *transport;
     char *host;         /* bare hostname/dotted-quad, for transport_connect() */
     uint16_t port;
+    int tls;
     char *host_header;  /* "host" or "host:port", for the HTTP Host header */
     char *base_path;    /* "" (root) or "/dav/amisnap" form, no trailing slash */
     char *auth_header;  /* "Basic <b64>" or NULL */
@@ -641,11 +642,70 @@ static int webdav_mkcol(amisnap_backend *be, const char *key)
 typedef struct {
     webdav_ctx *ctx;
     void *conn;
+    char *key;   /* the final name */
+    char *tmp;   /* where it is uploaded: "tmp/<last part of key>" */
     int failed; /* AMISNAP_OK, or the first error an append() hit -- once set,
                  * every further append()/finish() call just reports it back
                  * rather than trying to keep writing to a socket already
                  * known to be broken. */
 } webdav_put_handle;
+
+static void put_handle_free(webdav_put_handle *h)
+{
+    free(h->key);
+    free(h->tmp);
+    free(h);
+}
+
+static int webdav_try_move(webdav_ctx *ctx, const char *from, const char *dest, int *status)
+{
+    amisnap_http_header hdrs[2];
+    amisnap_http_response resp;
+    amisnap_buf req;
+    int rc;
+
+    hdrs[0].name = "Destination";
+    hdrs[0].value = dest;
+    hdrs[1].name = "Overwrite";
+    hdrs[1].value = "T";
+    rc = webdav_build(ctx, "MOVE", from, hdrs, 2, NULL, 0, &req);
+    if (rc != AMISNAP_OK) return rc;
+    /* A MOVE must not be repeated blindly, so not on a connection that may
+     * have gone stale: webdav_exchange() doesn't retry a fresh one. */
+    if (ctx->conn) amisnap_transport_close(ctx->transport, ctx->conn);
+    ctx->conn = NULL;
+    rc = webdav_exchange(ctx, &req, &resp);
+    amisnap_buf_free(&req);
+    if (rc != AMISNAP_OK) return rc;
+    *status = resp.status_code;
+    amisnap_http_response_free(&resp);
+    return AMISNAP_OK;
+}
+
+/* A dropped connection leaves a short file under the upload's name on some
+ * servers, so that name is a temporary one until all of it has arrived.
+ *
+ * Destination: Apache insists on a full URL, and refuses one that isn't its
+ * own (502). Behind a proxy that adds TLS, its own is http:// whatever we
+ * connected to. So try both, then the bare path RFC 4918 also allows. A
+ * refusal changes nothing on the server. */
+static int webdav_move(webdav_ctx *ctx, const char *from, const char *to)
+{
+    char dest[AMISNAP_WEBDAV_MAX_PATH];
+    int attempt, status = 0, rc;
+
+    for (attempt = 0; attempt < 3; attempt++) {
+        const char *scheme = attempt == 2 ? "" : (attempt == 0) == (ctx->tls != 0) ? "https://" : "http://";
+        int n = snprintf(dest, sizeof(dest), "%s%s%s/%s", scheme, attempt == 2 ? "" : ctx->host_header,
+                         ctx->base_path, to);
+
+        if (n < 0 || (size_t)n >= sizeof(dest)) return AMISNAP_ERR_MALFORMED;
+        rc = webdav_try_move(ctx, from, dest, &status);
+        if (rc != AMISNAP_OK) return rc;
+        if (status != 400 && status != 502) break;
+    }
+    return status == 201 || status == 204 ? AMISNAP_OK : AMISNAP_ERR_IO;
+}
 
 static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_out)
 {
@@ -653,13 +713,23 @@ static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_
     webdav_put_handle *h;
     amisnap_http_header hdr;
     amisnap_buf req;
+    const char *base = strrchr(key, '/');
     int rc;
 
+    base = base ? base + 1 : key;
     rc = mkcol_parents(ctx, key);
+    if (rc == AMISNAP_OK) rc = mkcol_parents(ctx, "tmp/x");
     if (rc != AMISNAP_OK) return rc;
 
-    h = (webdav_put_handle *)malloc(sizeof(*h));
+    h = (webdav_put_handle *)calloc(1, sizeof(*h));
     if (!h) return AMISNAP_ERR_NOMEM;
+    h->key = dup_str(key);
+    h->tmp = (char *)malloc(strlen(base) + 5);
+    if (!h->key || !h->tmp) {
+        put_handle_free(h);
+        return AMISNAP_ERR_NOMEM;
+    }
+    sprintf(h->tmp, "tmp/%s", base);
     h->ctx = ctx;
     h->conn = NULL;
     h->failed = AMISNAP_OK;
@@ -669,9 +739,9 @@ static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_
     /* body=NULL/len=0: amisnap_http_build_request() then sends neither
      * Content-Length nor a body itself -- exactly right, since the body
      * is streamed separately below, one chunk at a time. */
-    rc = webdav_build(ctx, "PUT", key, &hdr, 1, NULL, 0, &req);
+    rc = webdav_build(ctx, "PUT", h->tmp, &hdr, 1, NULL, 0, &req);
     if (rc != AMISNAP_OK) {
-        free(h);
+        put_handle_free(h);
         return rc;
     }
 
@@ -681,7 +751,7 @@ static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_
     amisnap_buf_free(&req);
     if (rc != AMISNAP_OK) {
         if (h->conn) amisnap_transport_close(ctx->transport, h->conn);
-        free(h);
+        put_handle_free(h);
         return rc;
     }
 
@@ -751,8 +821,10 @@ static int webdav_put_finish(amisnap_backend *be, void *handle)
             rc = AMISNAP_ERR_IO;
         amisnap_http_response_free(&resp);
     }
+    if (rc == AMISNAP_OK)
+        rc = webdav_move(h->ctx, h->tmp, h->key);
 
-    free(h);
+    put_handle_free(h);
     return rc;
 }
 
@@ -769,7 +841,7 @@ static void webdav_put_abort(amisnap_backend *be, void *handle)
          * own atomic-on-success contract: nothing observable at `key`
          * until put_finish() succeeds). */
         if (h->conn) amisnap_transport_close(h->ctx->transport, h->conn);
-        free(h);
+        put_handle_free(h);
     }
 }
 
@@ -791,7 +863,7 @@ static void webdav_close(amisnap_backend *be)
 static const amisnap_backend_ops webdav_ops = {
     webdav_put, webdav_get, webdav_exists, webdav_list, webdav_remove, webdav_mkcol,
     webdav_put_begin, webdav_put_append, webdav_put_finish, webdav_put_abort,
-    webdav_get_begin, webdav_get_read, webdav_get_end,
+    0, webdav_get_begin, webdav_get_read, webdav_get_end,
     webdav_close
 };
 
@@ -811,6 +883,7 @@ int amisnap_backend_webdav_open(const amisnap_webdav_config *cfg, amisnap_transp
     memset(ctx, 0, sizeof(*ctx));
     ctx->transport = transport;
     ctx->port = cfg->port;
+    ctx->tls = cfg->tls;
 
     ctx->host = dup_str(cfg->host);
     if (!ctx->host) { rc = AMISNAP_ERR_NOMEM; goto fail; }

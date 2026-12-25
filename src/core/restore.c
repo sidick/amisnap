@@ -191,8 +191,7 @@ static int on_entry(void *user, const amisnap_entry_meta *entry)
  * deepest entries first, directories last. A shallow `*entry` copy is not
  * enough: `.content` borrows manifest.h's per-entry decode scratch, reused
  * on the next callback, so it needs a real copy to survive past this one
- * call, exactly like index.c's own on_entry_cb faces the same issue for
- * the same reason. `.path`/`.comment`/`.link` keep borrowing straight into
+ * call. `.path`/`.comment`/`.link` keep borrowing straight into
  * `manifest_data`, which the caller guarantees outlives this whole call. */
 typedef struct {
     amisnap_entry_meta *entries;

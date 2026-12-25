@@ -124,7 +124,7 @@ Common header (`ftype`=1), then records:
 
 | tag    | name        | value |
 |--------|-------------|-------|
-| 0x8010 | REPO_ID     | 16 random bytes, fixed at init; lets a client detect that a destination was re-initialized out from under its cached index |
+| 0x8010 | REPO_ID     | 16 random bytes, fixed at init; lets a client detect that a destination was re-initialized |
 | 0x8011 | CIPHER      | u8: 0 = none, 1 = ChaCha20 + keyed-BLAKE2s-256 MAC (see Encryption) |
 | 0x0012 | CHUNK_SIZE  | u32: fixed chunk split threshold/size in bytes (default 262144 — 256 KiB, corrected from an original 8 MiB after real testing found that too large a buffer to reliably allocate even at Zorro II's own 8 MiB fast-RAM ceiling; see implementation-plan.md); informational — refs are self-describing |
 | 0x8013 | KDF         | present iff CIPHER != 0: `kdfid:u8` (1 = PBKDF2-HMAC-SHA256) `iters:u32` `salt: string` |
@@ -280,7 +280,9 @@ effort".
    sweep.
 
 Backends MUST provide atomic-on-success finalize (POSIX/AmigaDOS
-rename; S3: a single PUT of the full manifest serves as both steps).
+rename; S3: a single PUT of the full manifest serves as both steps; WebDAV:
+MOVE). A manifest is written as the scan goes, so its snapid has to be
+chosen at the start, with the repository locked.
 
 A file or directory that exists but cannot be read SHOULD keep its
 entries from the previous snapshot of the same VOL_ROOT, copied whole
@@ -339,9 +341,7 @@ salt, iters, 32)` (the `KDF` tag's parameters):
 
 **Nonce discipline.** ChaCha20 nonces must never repeat under the same
 key. `K` is never rewrapped per-object, so object/manifest nonces
-can't rely on a wrap-time RNG call; instead they're derived
-deterministically from data that is itself already guaranteed unique,
-at zero extra RNG cost:
+can't rely on a wrap-time RNG call:
 
 - **Object nonce** = first 12 bytes of `keyed-BLAKE2s-256(key=K_nonce,
   message=<BLAKE2s-256 of the exact bytes ChaCha20 is about to
@@ -361,12 +361,12 @@ at zero extra RNG cost:
   the same raw content re-stored later under different compression,
   and this scheme stays safe across exactly that case.
 - **Manifest nonce** = first 12 bytes of `keyed-BLAKE2s-256(key=K_nonce,
-  message=END_HASH ‖ <snapid>)`. Those two decide every byte of the
-  manifest, so the nonce repeats only if the whole plaintext does.
-  `<snapid>` alone is not enough: delete the newest snapshot while the
-  clock is behind, and the next one gets the same id. Readers use the
-  stored nonce and MUST NOT insist on this derivation; a later writer
-  may choose another that never repeats, such as a random one.
+  message=salt:16 ‖ <snapid>)`, where `salt` is 16 fresh random bytes,
+  not stored. It has to be known before the first byte is written, so a
+  manifest can be encrypted as it grows. `<snapid>` alone is not enough:
+  delete the newest snapshot while the clock is behind, and the next one
+  gets the same id. Readers use the stored nonce; a writer may derive it
+  in any way that never repeats.
 - **WRAPPED_KEY nonce** is a genuinely fresh 12 random bytes from the
   DRBG at every (re)wrap — wrapping is rare (init / passphrase change,
   never per-object), so it isn't CPU-budget-sensitive, and a random
@@ -395,15 +395,6 @@ ciphertext)`.
 Until `src/core/repo.c` actually writes `CIPHER != 0`, it MUST stay 0
 and readers refuse any other value (already true — see REC_REPO
 above).
-
-## Local index cache
-
-The Amiga-side per-repository index (fast incremental change
-detection) is **explicitly outside this specification**: it is a
-disposable cache derived from the latest manifest, self-healing by
-re-fetch, and its layout may change in any release without a format
-bump. It never travels to a destination. (It is documented in a code
-comment, not here, precisely so nobody mistakes it for interchange.)
 
 ## What a reader needs for disaster recovery
 

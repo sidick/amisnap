@@ -17,7 +17,7 @@ plan wins. Read the plan before making architectural decisions; this
 file only covers building and navigating the code day to day.
 
 **Current state:** feature-complete against the proposal's Phases 1-6
-and not yet released. The engine (snapshot/index/manifest, metadata
+and not yet released. The engine (snapshot/manifest, metadata
 capture and restore, xxHash32/BLAKE2s/SHA-256), prune, verify,
 encryption (ChaCha20/PBKDF2/HMAC), and all three backend tiers
 (directory/mounted volume, WebDAV, S3 with SigV4) are implemented and
@@ -38,7 +38,7 @@ unbuilt.
 ## Layout
 
 - `src/core/` -- portable C engine: hashing (xxhash32, blake2s, sha256),
-  snapshot model, index, manifest/repository format, prune, restore,
+  snapshot model, incremental base, manifest/repository format, prune, restore,
   crypto (chacha20, pbkdf2, hmac, drbg), compression (lz4, miniz), and
   the backends (backend_dir, webdav, s3/sigv4 over `transport.h`).
   Builds with any host compiler; **no Amiga includes allowed here**.

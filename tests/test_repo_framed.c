@@ -238,6 +238,7 @@ static void encrypted_framed(void)
     TEST_CHECK(amisnap_backend_dir_open(TESTDIR, &be) == AMISNAP_OK);
 
     amisnap_repo_writer_init(&rw, &be, &sk);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
     amisnap_repo_writer_set_compression(&rw, AMISNAP_COMP_ZLIB);
 
     memset(&snap, 0, sizeof(snap));
@@ -330,6 +331,7 @@ static void pruned_then_recompressed(void)
 
     /* --- First write: LZ4. --- */
     amisnap_repo_writer_init(&rw, &be, &sk);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
     amisnap_repo_writer_set_compression(&rw, AMISNAP_COMP_LZ4);
     memset(&snap, 0, sizeof(snap));
     snap.created_days = 2200; snap.created_mins = 1; snap.created_ticks = 1;
@@ -358,6 +360,7 @@ static void pruned_then_recompressed(void)
     /* --- Second write: same raw content, DEFLATE instead of LZ4 --
      * a different compressed byte stream for the exact same file. --- */
     amisnap_repo_writer_init(&rw, &be, &sk);
+    amisnap_repo_writer_set_salt(&rw, (const uint8_t *)"0123456789abcdef");
     amisnap_repo_writer_set_compression(&rw, AMISNAP_COMP_ZLIB);
     memset(&snap, 0, sizeof(snap));
     snap.created_days = 2201; snap.created_mins = 1; snap.created_ticks = 1;

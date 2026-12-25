@@ -7,8 +7,8 @@
  *
  * Portable core (host-buildable/-testable), matching the module map's
  * "portable core, thin Amiga rind" split -- pattern matching is pure
- * string logic, nothing here needs dos.library. Local-only, like
- * index.h's cache: not part of the wire format, never read by another
+ * string logic, nothing here needs dos.library. Local-only:
+ * not part of the wire format, never read by another
  * repository implementation, free to change shape without a format
  * version bump.
  *

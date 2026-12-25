@@ -10,7 +10,7 @@
  *                  NOT distinguishable from a plain directory by sign
  *                  alone), ST_LINKDIR=4, ST_FILE=-3, ST_LINKFILE=-4
  *   dos/dos.h      FileInfoBlock/InfoData layout, FIBB_ARCHIVE=4 (so
- *                  FIBF_ARCHIVE=0x10, confirming index.h's constant),
+ *                  FIBF_ARCHIVE=0x10, confirming base.h's constant),
  *                  ACCESS_READ=-2, ERROR_BAD_NUMBER=115,
  *                  ERROR_NO_MORE_ENTRIES=232
  *   dos.doc        AllocDosObject/ExAll/Examine/Info/Lock autodoc

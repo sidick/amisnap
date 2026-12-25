@@ -6,9 +6,8 @@
 #include "blake2s.h"
 #include "compress.h"
 #include "repo.h"
+#include "repo_manifest.h"
 #include "xxhash32.h"
-
-#define SNAPID_KEY_LEN 32   /* "snapshots/" + 16 + ".mf" + NUL, generous */
 
 static const char HEXD[] = "0123456789abcdef";
 
@@ -44,9 +43,9 @@ void amisnap_repo_writer_init(amisnap_repo_writer *rw, amisnap_backend *be,
                                const amisnap_repo_subkeys *subkeys)
 {
     rw->be = be;
-    amisnap_manifest_writer_init(&rw->mw);
-    rw->snap_days = rw->snap_mins = rw->snap_ticks = 0;
-    rw->have_snap = 0;
+    memset(&rw->out, 0, sizeof(rw->out));
+    amisnap_manifest_writer_init_stream(&rw->mw, amisnap_manifest_out_write, &rw->out);
+    rw->have_salt = rw->have_snap = 0;
     rw->subkeys = subkeys;
     rw->objcomp = AMISNAP_OBJCOMP_RAW;
     rw->comp_alg = AMISNAP_COMP_STORED;
@@ -58,21 +57,65 @@ void amisnap_repo_writer_set_compression(amisnap_repo_writer *rw, uint8_t comp_a
     rw->comp_alg = comp_alg;
 }
 
+void amisnap_repo_writer_set_salt(amisnap_repo_writer *rw, const uint8_t salt[16])
+{
+    memcpy(rw->salt, salt, 16);
+    rw->have_salt = 1;
+}
+
 void amisnap_repo_writer_free(amisnap_repo_writer *rw)
 {
     amisnap_manifest_writer_free(&rw->mw);
+    amisnap_manifest_out_abort(&rw->out);
+}
+
+/* Tracks the greatest well-formed snapid; strcmp order is time order. */
+static void latest_snapid_cb(void *user, const char *snapid)
+{
+    char *latest = (char *)user;
+
+    if (strspn(snapid, HEXD) == 16 && strcmp(snapid, latest) > 0)
+        memcpy(latest, snapid, 17);
+}
+
+/* The next id in order. Returns 0 if there is none (all 'f'). */
+static int snapid_increment(char id[17])
+{
+    int i;
+
+    for (i = 15; i >= 0; i--) {
+        const char *d = strchr(HEXD, id[i]);
+        if (*d != 'f') { id[i] = d[1]; return 1; }
+        id[i] = '0';
+    }
+    return 0;
 }
 
 int amisnap_repo_writer_snap(amisnap_repo_writer *rw, const amisnap_snap_meta *snap)
 {
-    int rc = amisnap_manifest_writer_snap(&rw->mw, snap);
-    if (rc != AMISNAP_OK) return rc;
+    char latest[17] = "";
+    int rc;
 
-    rw->snap_days = snap->created_days;
-    rw->snap_mins = snap->created_mins;
-    rw->snap_ticks = snap->created_ticks;
+    if (rw->have_snap) return AMISNAP_ERR_MALFORMED;
+
+    /* Snapids must sort in commit order: "latest" (RESTORE's default, the
+     * incremental base) and retention both go by it. So if the clock is
+     * at or behind the newest snapshot -- same tick, or an Amiga whose
+     * clock was reset -- take the id just after that one (format.md
+     * "Snapshot commit protocol"). REC_SNAP keeps the clock's own time. */
+    rc = amisnap_repo_list_snapshots(rw->be, latest_snapid_cb, latest);
+    if (rc != AMISNAP_OK) return rc;
+    amisnap_repo_snapid_encode(snap->created_days, (uint16_t)snap->created_mins,
+                               (uint16_t)snap->created_ticks, rw->snapid);
+    if (strcmp(rw->snapid, latest) <= 0) {
+        memcpy(rw->snapid, latest, 17);
+        if (!snapid_increment(rw->snapid)) return AMISNAP_ERR_MALFORMED;
+    }
+    rc = amisnap_manifest_out_begin(&rw->out, rw->be, rw->subkeys,
+                                    rw->have_salt ? rw->salt : NULL, rw->snapid);
+    if (rc != AMISNAP_OK) return rc;
     rw->have_snap = 1;
-    return AMISNAP_OK;
+    return amisnap_manifest_writer_snap(&rw->mw, snap);
 }
 
 int amisnap_repo_writer_volume(amisnap_repo_writer *rw, const amisnap_volume_meta *vol)
@@ -269,88 +312,18 @@ int amisnap_repo_writer_entry(amisnap_repo_writer *rw, const amisnap_entry_meta 
     return amisnap_manifest_writer_entry(&rw->mw, entry);
 }
 
-/* Tracks the greatest well-formed snapid; strcmp order is time order. */
-static void latest_snapid_cb(void *user, const char *snapid)
-{
-    char *latest = (char *)user;
-
-    if (strspn(snapid, HEXD) == 16 && strcmp(snapid, latest) > 0)
-        memcpy(latest, snapid, 17);
-}
-
-/* The next id in order. Returns 0 if there is none (all 'f'). */
-static int snapid_increment(char id[17])
-{
-    int i;
-
-    for (i = 15; i >= 0; i--) {
-        const char *d = strchr(HEXD, id[i]);
-        if (*d != 'f') { id[i] = d[1]; return 1; }
-        id[i] = '0';
-    }
-    return 0;
-}
-
 int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17])
 {
-    amisnap_buf manifest_bytes;
-    char snapid[17], latest[17] = "";
-    char key[SNAPID_KEY_LEN];
     int rc;
 
     if (!rw->have_snap)
         return AMISNAP_ERR_MISSING_FIELD;
-
-    /* Snapids must sort in commit order: "latest" (RESTORE's default, the
-     * incremental base) and retention both go by it. So if the clock is
-     * at or behind the newest snapshot -- same tick, or an Amiga whose
-     * clock was reset -- take the id just after that one (format.md
-     * "Snapshot commit protocol"). REC_SNAP keeps the clock's own time. */
-    rc = amisnap_repo_list_snapshots(rw->be, latest_snapid_cb, latest);
-    if (rc != AMISNAP_OK) return rc;
-    amisnap_repo_snapid_encode(rw->snap_days, (uint16_t)rw->snap_mins, (uint16_t)rw->snap_ticks, snapid);
-    if (strcmp(snapid, latest) <= 0) {
-        memcpy(snapid, latest, 17);
-        if (!snapid_increment(snapid)) return AMISNAP_ERR_MALFORMED;
-    }
-    rc = amisnap_manifest_writer_finish(&rw->mw, snapid, &manifest_bytes);
-    if (rc != AMISNAP_OK) return rc;
-    snprintf(key, SNAPID_KEY_LEN, "snapshots/%s.mf", snapid);
-
-    if (rw->subkeys) {
-        /* format.md "Encryption ... Manifests": same nonce||ciphertext||
-         * mac framing as objects, applied to the whole file after the
-         * common header, with flags bit 0 set to mark it. */
-        amisnap_buf encrypted;
-        uint8_t nonce[AMISNAP_REPO_NONCE_SIZE];
-        size_t plainlen = manifest_bytes.len - 8; /* past the common header */
-        size_t framelen = AMISNAP_REPO_NONCE_SIZE + plainlen + AMISNAP_REPO_MAC_SIZE;
-        uint8_t *frame = (uint8_t *)malloc(framelen);
-
-        if (!frame) { amisnap_buf_free(&manifest_bytes); return AMISNAP_ERR_NOMEM; }
-
-        amisnap_repo_manifest_nonce(rw->subkeys->manifest.nonce, rw->mw.end_hash,
-                                    (const uint8_t *)snapid, nonce);
-        amisnap_repo_encrypt_frame(&rw->subkeys->manifest, nonce, manifest_bytes.data + 8, plainlen, frame);
-        amisnap_buf_free(&manifest_bytes);
-
-        amisnap_buf_init(&encrypted);
-        rc = amisnap_write_header(&encrypted, AMISNAP_FTYPE_MANIFEST, 1);
-        if (rc == AMISNAP_OK)
-            rc = amisnap_buf_bytes(&encrypted, frame, framelen);
-        free(frame);
-        if (rc != AMISNAP_OK) { amisnap_buf_free(&encrypted); return rc; }
-
-        rc = amisnap_backend_put(rw->be, key, encrypted.data, encrypted.len);
-        amisnap_buf_free(&encrypted);
-    } else {
-        rc = amisnap_backend_put(rw->be, key, manifest_bytes.data, manifest_bytes.len);
-        amisnap_buf_free(&manifest_bytes);
-    }
-    if (rc != AMISNAP_OK) return rc;
-
-    memcpy(snapid_out, snapid, 17);
-    return AMISNAP_OK;
+    rc = amisnap_manifest_writer_finish(&rw->mw, rw->snapid, NULL);
+    if (rc == AMISNAP_OK)
+        rc = amisnap_manifest_out_finish(&rw->out);
+    if (rc == AMISNAP_OK)
+        memcpy(snapid_out, rw->snapid, 17);
+    return rc;
 }
 
 typedef struct {
@@ -619,6 +592,25 @@ int amisnap_verify_manifest(amisnap_backend *repo, const amisnap_repo_subkeys *s
     rc = amisnap_manifest_decode(plaintext.data, plaintext.len, &v);
     amisnap_buf_free(&plaintext);
     return rc;
+}
+
+int amisnap_verify_snapshot(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
+                             uint8_t objcomp, const char *snapid, int full,
+                             amisnap_verify_result *result)
+{
+    verify_ctx vc;
+    amisnap_manifest_visitor v;
+
+    memset(result, 0, sizeof(*result));
+    vc.repo = repo;
+    vc.subkeys = subkeys;
+    vc.objcomp = objcomp;
+    vc.full = full;
+    vc.result = result;
+    memset(&v, 0, sizeof(v));
+    v.user = &vc;
+    v.on_entry = verify_on_entry;
+    return amisnap_repo_manifest_visit(repo, subkeys, snapid, &v);
 }
 
 int amisnap_repo_lock_acquire(amisnap_backend *repo, const char *label)

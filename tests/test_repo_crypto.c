@@ -54,13 +54,14 @@ void run_repo_crypto_tests(void)
     TEST_CHECK(hex_eq(sk.manifest.nonce, 32,
         "53fea480a849c9708647829e04974e0acbffdbdc5bbcca11edf3eb79d19bde40"));
 
-    /* Manifest nonce, from a stand-in END_HASH (32..63 ramp) and a snapid. */
+    /* Manifest nonce, from a stand-in salt (32..47 ramp) and a snapid;
+     * expected value from Python's hashlib.blake2s. */
     {
-        uint8_t end_hash[32], nonce[AMISNAP_REPO_NONCE_SIZE];
-        for (i = 0; i < 32; i++) end_hash[i] = (uint8_t)(32 + i);
-        amisnap_repo_manifest_nonce(sk.manifest.nonce, end_hash,
+        uint8_t salt[16], nonce[AMISNAP_REPO_NONCE_SIZE];
+        for (i = 0; i < 16; i++) salt[i] = (uint8_t)(32 + i);
+        amisnap_repo_manifest_nonce(sk.manifest.nonce, salt,
                                     (const uint8_t *)"000042680258000a", nonce);
-        TEST_CHECK(hex_eq(nonce, AMISNAP_REPO_NONCE_SIZE, "bfac771b3188128a8bcc7475"));
+        TEST_CHECK(hex_eq(nonce, AMISNAP_REPO_NONCE_SIZE, "c891840b04f87b599b5e6973"));
     }
 
     /* Object frame: encrypt, compare to the independently-computed frame,

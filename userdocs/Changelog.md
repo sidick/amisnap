@@ -42,6 +42,10 @@ will follow the project's usual `VERSION.REVISION` scheme
   was deleted while the clock was behind, which leaks information about
   both. The fix changes the format, so an encrypted repository made by
   an earlier build can no longer be opened. Others are not affected.
+- **Less memory, faster**: `SNAPSHOT` no longer loads the previous
+  snapshot's file list. See [Performance](Performance.md#memory). The
+  first backup after updating reads every file once, because lists from
+  earlier builds aren't in the order this needs.
 - **Movable repositories**: a repository copied from an OFS or FFS disk,
   which shortens the names of its files, now works in its new place.
 - **Safer pruning**: `KEEP_LAST=<n>` counts each `SOURCE=` separately.

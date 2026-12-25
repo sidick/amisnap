@@ -44,7 +44,7 @@
 #include "compress.h"
 #include "entropy.h"
 #include "exclude.h"
-#include "index.h"
+#include "base.h"
 #include "applyuaem.h"
 #include "pbkdf2.h"
 #include "prune.h"
@@ -290,6 +290,7 @@ static int open_backend(const char *path, amisnap_backend *out)
         cfg.host = url.host;
         cfg.port = url.port;
         cfg.base_path = url.base_path;
+        cfg.tls = url.tls;
         if (url.username[0]) {
             cfg.username = url.username;
             cfg.password = url.password;
@@ -576,22 +577,6 @@ static int open_repo_key(amisnap_backend *be, repo_key_ctx *out)
     return AMISNAP_OK;
 }
 
-/* Fetches the raw manifest file for `snapid` and decrypts it (if
- * CIPHER 1) in one call -- for the call sites that feed manifest bytes
- * straight to amisnap_manifest_decode()/amisnap_index_build() rather
- * than through repo.h's already-encryption-aware verify/restore entry
- * points. Caller frees *plaintext_out. */
-static int fetch_and_open_manifest(amisnap_backend *be, const repo_key_ctx *rk,
-                                    const char *snapid, amisnap_buf *plaintext_out)
-{
-    amisnap_buf raw;
-    int rc = fetch_manifest(be, snapid, &raw);
-    if (rc != AMISNAP_OK) return rc;
-    rc = amisnap_repo_open_manifest(rk->have ? &rk->sk : NULL, snapid, raw.data, raw.len, plaintext_out);
-    amisnap_buf_free(&raw);
-    return rc;
-}
-
 /* --- snapshot ----------------------------------------------------------- */
 
 /* CheckSignal() is dos.library, V36 -- below this codebase's V37 floor,
@@ -611,7 +596,7 @@ static int check_ctrl_c(void *user)
 typedef struct {
     amisnap_repo_writer *rw;
     const char *source_root;
-    const amisnap_index *prev_index; /* the previous snapshot of this same SOURCE; NULL if none */
+    amisnap_base *base; /* the previous snapshot of this same SOURCE; NULL if none */
     int paranoid;
     int no_archive_bit; /* NOARCHIVEBIT: skip mark_backed_up() -- every file is always
                            * re-read+hashed next run, never the fast path, by the user's
@@ -622,7 +607,7 @@ typedef struct {
 
 /* Sets the archive bit on the just-backed-up source file (best-effort,
  * failure silently ignored -- see below) so a later snapshot can
- * recognize it as provably unchanged via amisnap_index_unchanged().
+ * recognize it as provably unchanged via amisnap_entry_unchanged().
  * implementation-plan.md's "Decisions since the proposal": "the
  * filesystem clears the bit when a file is written; backup software
  * sets it" -- AmiSnap is that backup software, and nothing else in
@@ -716,21 +701,24 @@ static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len,
 {
     snapshot_ctx *ctx = (snapshot_ctx *)user;
     char why[84];
-    size_t first = 0, n = 0, i, kept = 0;
+    size_t kept = 0;
 
-    if (ctx->prev_index && ioerr != ERROR_OBJECT_NOT_FOUND)
-        n = amisnap_index_subtree(ctx->prev_index, (const uint8_t *)path, path_len, &first);
-    for (i = first; i < first + n; i++) {
-        const amisnap_entry_meta *e = &ctx->prev_index->entries[i];
-        int rc;
+    if (ctx->base && ioerr != ERROR_OBJECT_NOT_FOUND) {
+        const amisnap_entry_meta *e;
 
-        if (is_excluded_below(ctx->exclude, (const char *)e->path, e->path_len, path_len,
-                              e->type == AMISNAP_ETYPE_DIR))
-            continue;
-        rc = amisnap_repo_writer_entry(ctx->rw, e);
-        if (rc != AMISNAP_OK)
-            return rc;
-        kept++;
+        while ((e = amisnap_base_next_below(ctx->base, (const uint8_t *)path, path_len)) != NULL) {
+            int rc;
+
+            if (is_excluded_below(ctx->exclude, (const char *)e->path, e->path_len, path_len,
+                                  e->type == AMISNAP_ETYPE_DIR))
+                continue;
+            rc = amisnap_repo_writer_entry(ctx->rw, e);
+            if (rc != AMISNAP_OK)
+                return rc;
+            kept++;
+        }
+        if (ctx->base->error)
+            return ctx->base->error;
     }
     ctx->entries_kept += kept;
 
@@ -776,7 +764,9 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         const amisnap_entry_meta *prev;
         int unchanged;
 
-        prev = ctx->prev_index ? amisnap_index_lookup(ctx->prev_index, entry->path, entry->path_len) : NULL;
+        prev = ctx->base ? amisnap_base_find(ctx->base, entry->path, entry->path_len) : NULL;
+        if (ctx->base && ctx->base->error)
+            return ctx->base->error;
 
         /* Pure fast path (metadata-first, no paranoid re-check): every
          * field index_unchanged() checks, size included, came from the
@@ -785,7 +775,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
          * reuse its content refs verbatim without touching the file at
          * all. No mark_backed_up(): index_unchanged() requires the
          * archive bit to be set already. */
-        if (!ctx->paranoid && !ctx->no_archive_bit && prev && amisnap_index_unchanged(prev, &e)) {
+        if (!ctx->paranoid && !ctx->no_archive_bit && prev && amisnap_entry_unchanged(prev, &e)) {
             e.content = prev->content;
             e.content_count = prev->content_count;
             rc = amisnap_repo_writer_entry(ctx->rw, &e);
@@ -813,7 +803,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         FreeDosObject(DOS_FIB, fib);
 
         /* Replace the scan's size with a fresh one now that the file
-         * is about to be read; the amisnap_index_unchanged() check
+         * is about to be read; the amisnap_entry_unchanged() check
          * below compares it.
          *
          * fib_Size is dos.h's `LONG` (signed), but "Number of bytes
@@ -837,7 +827,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         e.has_size = 1;
         e.size = (uint64_t)(uint32_t)size;
 
-        unchanged = !ctx->no_archive_bit && prev && amisnap_index_unchanged(prev, &e);
+        unchanged = !ctx->no_archive_bit && prev && amisnap_entry_unchanged(prev, &e);
 
         /* Files over the chunk threshold never get malloc'd whole --
          * a real Amiga's RAM budget can't always afford it -- so they
@@ -1127,22 +1117,21 @@ static int parse_compress_arg(const char *word, int allow_none)
 }
 
 /* How many snapshots back to look for one of the same SOURCE. Each step
- * downloads a whole manifest, so the first backup of a new volume into a
- * long-lived repository must not walk all of it. */
+ * asks the destination for the start of a manifest, so the first backup of a
+ * new volume into a long-lived repository must not walk all of it. */
 #define PREV_SEARCH_MAX 16
 
-/* Finds the newest snapshot of `source` and builds its index: a repository
- * can hold several sources, so the newest snapshot of all may be of
- * another one. A manifest that can't be read or decoded is reported and
- * passed over -- it costs speed, not data. Returns 1 if *out was built.
- * `newest_out` gets the newest snapid of any source, "" if there is none. */
-static int load_previous_index(amisnap_backend *be, const repo_key_ctx *rk, const char *source,
-                                amisnap_index *out, char newest_out[17])
+/* Opens the newest snapshot of `source` older than `before` as the base: a
+ * repository can hold several sources, so the newest snapshot of all may be
+ * of another one. A manifest that can't be read is reported and passed over
+ * -- it costs speed, not data. Returns 1 with *out open and its id in
+ * `before`, or 0. */
+static int open_base(amisnap_backend *be, const repo_key_ctx *rk, const char *source,
+                      amisnap_base *out, char before[17])
 {
     snapshot_list *list; /* heap: 17KB, about half the whole stack */
-    int found = 0, rc, i;
+    int found = 0, tried = 0, unsorted = 0, rc, i;
 
-    newest_out[0] = '\0';
     list = (snapshot_list *)malloc(sizeof(*list));
     if (!list) {
         amilog_err("AmiSnap: not enough memory to look for a previous snapshot "
@@ -1155,27 +1144,24 @@ static int load_previous_index(amisnap_backend *be, const repo_key_ctx *rk, cons
         free(list);
         return 0;
     }
-    if (list->count > 0)
-        memcpy(newest_out, list->ids[list->count - 1], 17);
 
-    for (i = list->count - 1; i >= 0 && i >= list->count - PREV_SEARCH_MAX && !found; i--) {
-        const uint8_t *root;
-        size_t root_len;
-        amisnap_buf mf;
-
-        rc = fetch_and_open_manifest(be, rk, list->ids[i], &mf);
+    for (i = list->count - 1; i >= 0 && tried < PREV_SEARCH_MAX && !found; i--) {
+        if (strcmp(list->ids[i], before) >= 0)
+            continue;
+        tried++;
+        rc = amisnap_base_open(out, be, rk->have ? &rk->sk : NULL, list->ids[i], source);
         if (rc == AMISNAP_OK) {
-            rc = amisnap_manifest_vol_root(mf.data, mf.len, &root, &root_len);
-            if (rc == AMISNAP_OK && amisnap_same_source((const uint8_t *)source, strlen(source), root, root_len)) {
-                rc = amisnap_index_build(mf.data, mf.len, out);
-                found = rc == AMISNAP_OK;
-            }
-            amisnap_buf_free(&mf);
-        }
-        if (rc != AMISNAP_OK)
+            memcpy(before, list->ids[i], 17);
+            found = 1;
+        } else if (rc == AMISNAP_BASE_UNSORTED) {
+            unsorted = 1;
+        } else if (rc < 0) {
             amilog_err("AmiSnap: could not use previous snapshot %s (error %d)\n", list->ids[i], rc);
+        }
     }
     free(list);
+    if (!found && unsorted)
+        amilog("The previous snapshots were made by an older AmiSnap -- reading every file this once\n");
     return found;
 }
 
@@ -1197,22 +1183,120 @@ static void warn_clock(const struct DateStamp *now, const char *what)
     amilog("Warning: the clock %s (it says %s) -- this snapshot's date will be wrong\n", what, day);
 }
 
+#define SNAPSHOT_BAD_BASE 1
+
+/* One pass over the source, start to commit. Returns AMISNAP_OK, an error
+ * already reported, or SNAPSHOT_BAD_BASE with the culprit in `base_id`: no
+ * snapshot was made, and calling again looks for a base before that one. */
+static int snapshot_attempt(snapshot_ctx *ctx, amisnap_backend *be, const repo_key_ctx *rk,
+                             const char *comment, uint32_t dostype, int alg, char base_id[17],
+                             amisnap_scan_result *scan_result, char snapid[17])
+{
+    amisnap_repo_writer rw;
+    amisnap_base base;
+    amisnap_snap_meta snap;
+    amisnap_volume_meta vol;
+    amisnap_scan_caps caps;
+    amisnap_scan_visitor visitor;
+    struct DateStamp now;
+    const char *what = "start snapshot";
+    int rc;
+
+    ctx->rw = &rw;
+    ctx->base = NULL;
+    ctx->files_ok = ctx->files_failed = ctx->files_unchanged = 0;
+    ctx->files_paranoid_mismatch = ctx->entries_kept = 0;
+
+    DateStamp(&now);
+    memset(&snap, 0, sizeof(snap));
+    snap.created_days = (uint32_t)now.ds_Days;
+    snap.created_mins = (uint32_t)now.ds_Minute;
+    snap.created_ticks = (uint32_t)now.ds_Tick;
+    snap.order = AMISNAP_ORDER_TREE; /* scan.c sorts each directory */
+    if (comment) {
+        snap.has_comment = 1;
+        snap.comment = (const uint8_t *)comment;
+        snap.comment_len = strlen(comment);
+    }
+    memset(&vol, 0, sizeof(vol));
+    vol.vol_root = (const uint8_t *)ctx->source_root;
+    vol.vol_root_len = strlen(ctx->source_root);
+    vol.has_dostype = 1;
+    vol.dostype = dostype;
+
+    amisnap_repo_writer_init(&rw, be, rk->have ? &rk->sk : NULL);
+    if (alg >= 0)
+        amisnap_repo_writer_set_compression(&rw, (uint8_t)alg);
+    if (rk->have) {
+        uint8_t salt[16];
+
+        if (amisnap_random(salt, sizeof(salt)) == 0)
+            amisnap_repo_writer_set_salt(&rw, salt);
+    }
+    rc = amisnap_repo_writer_snap(&rw, &snap);
+    if (rc == AMISNAP_OK)
+        rc = amisnap_repo_writer_volume(&rw, &vol);
+    if (rc != AMISNAP_OK)
+        goto out;
+
+    /* The id was taken from the clock, unless the clock was behind. */
+    if (now.ds_Days < DAYS_TO_2026)
+        warn_clock(&now, "is not set");
+    {
+        char now_snapid[17];
+
+        amisnap_repo_snapid_encode((uint32_t)now.ds_Days, (uint16_t)now.ds_Minute,
+                                   (uint16_t)now.ds_Tick, now_snapid);
+        if (strcmp(now_snapid, rw.snapid) < 0)
+            warn_clock(&now, "is behind the newest snapshot");
+    }
+
+    /* Incremental base (implementation-plan.md's archive-bit policy): the
+     * previous snapshot of this SOURCE, so snapshot_on_entry() can skip
+     * provably-unchanged files and stand in for unreadable ones. None is
+     * normal for a first backup; every file is then read. Opened under
+     * NOARCHIVEBIT too, which re-reads every file but still needs the
+     * previous entries for the ones it can't. */
+    if (open_base(be, rk, ctx->source_root, &base, base_id))
+        ctx->base = &base;
+
+    what = "scan the source";
+    visitor.user = ctx;
+    visitor.on_entry = snapshot_on_entry;
+    visitor.on_dir_failed = snapshot_on_dir_failed;
+    rc = amisnap_scan_volume(ctx->source_root, &visitor, ctx->exclude, &caps, scan_result);
+    if (ctx->base) {
+        if (rc == AMISNAP_OK || base.error) {
+            if (amisnap_base_finish(&base) != AMISNAP_OK)
+                rc = SNAPSHOT_BAD_BASE;
+        }
+        amisnap_base_close(&base);
+        ctx->base = NULL;
+    }
+    if (rc == AMISNAP_OK) {
+        what = "commit snapshot";
+        rc = amisnap_repo_writer_volume_end(&rw, caps.maxnamelen,
+                                            caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0);
+    }
+    if (rc == AMISNAP_OK)
+        rc = amisnap_repo_writer_finish(&rw, snapid);
+
+out:
+    amisnap_repo_writer_free(&rw);
+    if (rc < 0)
+        amilog_err("AmiSnap: could not %s (error %d)\n", what, rc);
+    return rc;
+}
+
 static LONG cmd_snapshot(const char *source, const char *repo, const char *comment, int paranoid,
                           const char *exclude_path, const char *compress_arg, int no_archive_bit)
 {
     amisnap_backend be;
-    amisnap_repo_writer rw;
-    amisnap_snap_meta snap;
-    amisnap_volume_meta vol;
-    amisnap_scan_caps caps;
     amisnap_scan_result scan_result;
-    amisnap_scan_visitor visitor;
     uint32_t dostype;
     snapshot_ctx ctx;
-    struct DateStamp now;
-    char snapid[17];
-    amisnap_index prev_index;
-    int have_prev_index = 0;
+    char snapid[17], base_id[17] = "~"; /* sorts after every id */
+    int alg = -1;
     amisnap_exclude_list exclude;
     int have_exclude = 0;
     repo_key_ctx rk;
@@ -1282,119 +1366,42 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
         return RETURN_FAIL;
     }
 
-    amisnap_repo_writer_init(&rw, &be, rk.have ? &rk.sk : NULL);
-
     if (rk.objcomp == AMISNAP_OBJCOMP_FRAMED) {
-        int alg = compress_arg ? parse_compress_arg(compress_arg, 1) : (int)rk.comp_pref;
+        alg = compress_arg ? parse_compress_arg(compress_arg, 1) : (int)rk.comp_pref;
         if (alg < 0) {
             amilog_err("AmiSnap: COMPRESS=\"%s\" -- expected LZ4, DEFLATE, or NONE\n", compress_arg);
-            amisnap_repo_writer_free(&rw);
             amisnap_repo_lock_release(&be);
             amisnap_backend_close(&be);
             if (have_exclude) amisnap_exclude_free(&exclude);
             return RETURN_ERROR;
         }
-        amisnap_repo_writer_set_compression(&rw, (uint8_t)alg);
     } else if (compress_arg) {
         amilog_err("AmiSnap: COMPRESS given, but \"%s\" is a raw (uncompressed) repository -- "
                    "compression is fixed at INIT (INIT REPO=... COMPRESS=LZ4|DEFLATE)\n",
                    redact_url_for_log(repo));
-        amisnap_repo_writer_free(&rw);
         amisnap_repo_lock_release(&be);
         amisnap_backend_close(&be);
         if (have_exclude) amisnap_exclude_free(&exclude);
         return RETURN_ERROR;
     }
 
-    DateStamp(&now);
-    memset(&snap, 0, sizeof(snap));
-    snap.created_days = (uint32_t)now.ds_Days;
-    snap.created_mins = (uint32_t)now.ds_Minute;
-    snap.created_ticks = (uint32_t)now.ds_Tick;
-    snap.order = AMISNAP_ORDER_TREE; /* scan.c sorts each directory */
-    if (comment) {
-        snap.has_comment = 1;
-        snap.comment = (const uint8_t *)comment;
-        snap.comment_len = strlen(comment);
-    }
-    rc = amisnap_repo_writer_snap(&rw, &snap);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: cannot start snapshot (error %d)\n", rc);
-        amisnap_repo_writer_free(&rw);
-        amisnap_repo_lock_release(&be);
-        amisnap_backend_close(&be);
-        if (have_exclude) amisnap_exclude_free(&exclude);
-        return RETURN_FAIL;
-    }
-
-    memset(&vol, 0, sizeof(vol));
-    vol.vol_root = (const uint8_t *)source;
-    vol.vol_root_len = strlen(source);
-    vol.has_dostype = 1;
-    vol.dostype = dostype;
-    rc = amisnap_repo_writer_volume(&rw, &vol);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: cannot record volume info (error %d)\n", rc);
-        amisnap_repo_writer_free(&rw);
-        amisnap_repo_lock_release(&be);
-        amisnap_backend_close(&be);
-        if (have_exclude) amisnap_exclude_free(&exclude);
-        return RETURN_FAIL;
-    }
-
-    /* Incremental base (implementation-plan.md's archive-bit policy): the
-     * previous snapshot of this SOURCE, so snapshot_on_entry() can skip
-     * provably-unchanged files and stand in for unreadable ones. None is
-     * normal for a first backup; every file is then read. Loaded under
-     * NOARCHIVEBIT too, which re-reads every file but still needs the
-     * previous entries for the ones it can't. */
-    if (now.ds_Days < DAYS_TO_2026)
-        warn_clock(&now, "is not set");
-    {
-        char now_snapid[17], newest[17];
-
-        have_prev_index = load_previous_index(&be, &rk, source, &prev_index, newest);
-        amisnap_repo_snapid_encode((uint32_t)now.ds_Days, (uint16_t)now.ds_Minute,
-                                   (uint16_t)now.ds_Tick, now_snapid);
-        if (strcmp(now_snapid, newest) < 0)
-            warn_clock(&now, "is behind the newest snapshot");
-    }
-
-    ctx.rw = &rw;
+    memset(&ctx, 0, sizeof(ctx));
     ctx.source_root = source;
-    ctx.prev_index = have_prev_index ? &prev_index : NULL;
     ctx.paranoid = paranoid;
     ctx.no_archive_bit = no_archive_bit;
     ctx.exclude = have_exclude ? &exclude : NULL;
-    ctx.entries_kept = 0;
-    ctx.files_ok = 0;
-    ctx.files_failed = 0;
-    ctx.files_unchanged = 0;
-    ctx.files_paranoid_mismatch = 0;
-    visitor.user = &ctx;
-    visitor.on_entry = snapshot_on_entry;
-    visitor.on_dir_failed = snapshot_on_dir_failed;
-    rc = amisnap_scan_volume(source, &visitor, have_exclude ? &exclude : NULL, &caps,
-                              &scan_result);
-    if (have_prev_index) amisnap_index_free(&prev_index);
-    if (rc == AMISNAP_OK)
-        rc = amisnap_repo_writer_volume_end(&rw, caps.maxnamelen,
-                                            caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: scan failed partway through (error %d)\n", rc);
-        amisnap_repo_writer_free(&rw);
-        amisnap_repo_lock_release(&be);
-        amisnap_backend_close(&be);
-        if (have_exclude) amisnap_exclude_free(&exclude);
-        return RETURN_FAIL;
-    }
 
-    rc = amisnap_repo_writer_finish(&rw, snapid);
-    amisnap_repo_writer_free(&rw);
+    /* A damaged base shows only at its end, after entries were copied from
+     * it. That attempt is dropped and made again without it: its objects
+     * are stored already, so mostly it costs reading. */
+    do {
+        rc = snapshot_attempt(&ctx, &be, &rk, comment, dostype, alg, base_id, &scan_result, snapid);
+        if (rc == SNAPSHOT_BAD_BASE)
+            amilog_err("AmiSnap: previous snapshot %s is damaged -- starting again without it\n", base_id);
+    } while (rc == SNAPSHOT_BAD_BASE);
     amisnap_repo_lock_release(&be);
     amisnap_backend_close(&be);
     if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: could not commit snapshot (error %d)\n", rc);
         if (have_exclude) amisnap_exclude_free(&exclude);
         return RETURN_FAIL;
     }
@@ -1423,7 +1430,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
 
 typedef struct {
     int seen;
-    amisnap_snap_meta snap;
+    char comment[160]; /* a copy: the record is gone once the next is read */
     size_t entry_count;
 } list_summary_ctx;
 
@@ -1431,7 +1438,9 @@ static int list_on_snap(void *user, const amisnap_snap_meta *snap)
 {
     list_summary_ctx *ctx = (list_summary_ctx *)user;
     ctx->seen = 1;
-    ctx->snap = *snap;
+    if (snap->has_comment)
+        snprintf(ctx->comment, sizeof(ctx->comment), "%.*s", (int)snap->comment_len,
+                 (const char *)snap->comment);
     return 0;
 }
 
@@ -1480,24 +1489,15 @@ static LONG cmd_list(const char *repo)
         amilog("No snapshots in \"%s\"\n", redact_url_for_log(repo));
 
     for (i = 0; i < list.count; i++) {
-        amisnap_buf mf;
         list_summary_ctx ctx;
         amisnap_manifest_visitor v;
-
-        rc = fetch_and_open_manifest(&be, &rk, list.ids[i], &mf);
-        if (rc != AMISNAP_OK) {
-            amilog("%s  (manifest unreadable, error %d)\n", list.ids[i], rc);
-            degraded = 1;
-            continue;
-        }
 
         memset(&ctx, 0, sizeof(ctx));
         memset(&v, 0, sizeof(v));
         v.user = &ctx;
         v.on_snap = list_on_snap;
         v.on_entry = list_on_entry;
-        rc = amisnap_manifest_decode(mf.data, mf.len, &v);
-        amisnap_buf_free(&mf);
+        rc = amisnap_repo_manifest_visit(&be, rk.have ? &rk.sk : NULL, list.ids[i], &v);
 
         if (rc != AMISNAP_OK || !ctx.seen) {
             amilog("%s  (manifest invalid, error %d)\n", list.ids[i], rc);
@@ -1506,8 +1506,8 @@ static LONG cmd_list(const char *repo)
         }
 
         amilog("%s  %lu entries", list.ids[i], (unsigned long)ctx.entry_count);
-        if (ctx.snap.has_comment)
-            amilog("  \"%.*s\"", (int)ctx.snap.comment_len, (const char *)ctx.snap.comment);
+        if (ctx.comment[0])
+            amilog("  \"%s\"", ctx.comment);
         amilog("\n");
     }
 
@@ -1526,7 +1526,6 @@ static LONG cmd_verify(const char *repo, const char *snapid_arg, int full)
 {
     amisnap_backend be;
     char snapid[17];
-    amisnap_buf mf;
     amisnap_verify_result result;
     repo_key_ctx rk;
     int rc;
@@ -1556,16 +1555,7 @@ static LONG cmd_verify(const char *repo, const char *snapid_arg, int full)
         return RETURN_FAIL;
     }
 
-    rc = fetch_manifest(&be, snapid, &mf);
-    if (rc != AMISNAP_OK) {
-        amilog_err("AmiSnap: cannot read manifest %s (error %d)\n", snapid, rc);
-        amisnap_backend_close(&be);
-        return RETURN_FAIL;
-    }
-
-    rc = amisnap_verify_manifest(&be, rk.have ? &rk.sk : NULL, rk.objcomp, snapid,
-                                 mf.data, mf.len, full, &result);
-    amisnap_buf_free(&mf);
+    rc = amisnap_verify_snapshot(&be, rk.have ? &rk.sk : NULL, rk.objcomp, snapid, full, &result);
     amisnap_backend_close(&be);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: manifest %s failed to decode (error %d)\n", snapid, rc);

@@ -46,14 +46,14 @@ Words like MUST are used as in `format.md`. "Measured" means I ran it;
 |---|---|---|
 | D1 | Packs in 1.0? | **Decided:** no. Reserve now (4.6, 4.7). Run the WebDAV first-backup timing, then decide. |
 | D2 | If packs are built, ship without pack rewriting first (as #40 suggests)? | No. Without rewriting, dead space reached +19% to +230% in 150 simulated days and keeps growing. Rewriting must follow closely. |
-| D3 | Manifest order | Plain byte order, `/` below every other byte, **no case folding**. Differs from #34's text; reasons in 6.1. |
+| D3 | Manifest order | **Decided and done:** plain byte order, `/` below every other byte, **no case folding**. Differs from #34's text; reasons in 6.1. |
 | D4 | Streamed manifests: add per-block hashes/MACs now? | No. Keep END_HASH and one MAC. Read in two passes where the content must be trusted before acting. Block-framed or compressed manifests can be `version` 2 later. |
 | D5 | Fix manifest nonce, add END_SNAPID, give manifests, packs and catalog their own subkeys | **Done** for manifests, with a different nonce rule: see 4.3. |
 | D6 | Bump the format version? | **Decided:** no, stay at 1 (still DRAFT). Plain test repositories stay readable. Encrypted ones must be re-created: their manifests fail the new check, and they carry the nonce fault. |
-| D7 | Unsorted base manifest in SNAPSHOT | Treat as "no base": read everything once, dedup keeps it cheap. Then delete the in-memory index. #34 asked for an index fallback instead; that keeps the 8MB path alive for no released user. |
+| D7 | Unsorted base manifest in SNAPSHOT | **Done:** treat as "no base": read everything once, dedup keeps it cheap. Then delete the in-memory index. #34 asked for an index fallback instead; that keeps the 8MB path alive for no released user. |
 | D8 | `.keep` marker honoured by 1.0 PRUNE, even if PROTECT comes later | Yes. |
 | D9 | Record exclude rules in REC_VOLUME from 1.0 | Yes. |
-| D10 | Allow volume capabilities in a trailing record, so SNAPSHOT walks the tree once | Yes, with #34. The caps pre-pass is a full second walk today. |
+| D10 | Allow volume capabilities in a trailing record, so SNAPSHOT walks the tree once | **Done** (REC_VOLEND). The caps pre-pass is a full second walk today. |
 | D11 | Common header `flags`: low byte must be understood, high byte may be ignored | Yes. Today's "ignore unknown bits" is already untrue for bit 0. |
 | D12 | Pack parameters, if built | As in 4.4: files of 16KiB or less, packs of at most 256KiB and 1,024 files, fewer than 4 files left over stored as plain objects. |
 | D13 | Shared dictionary | Reject. |
@@ -129,8 +129,7 @@ to block this; that check goes away below.
 - **Manifest nonce, as implemented:** from END_HASH and the snapid. It
   repeats only if the whole manifest does, and needs no RNG. But it is
   known only at the end, so a streaming writer (section 6) needs the
-  scheme below instead. Readers use the stored nonce without
-  re-deriving it, so that switch needs no format change.
+  scheme below instead, now used (without CREATED, with the snapid).
 - **Manifest nonce, for a streaming writer** = first 12 bytes of
   `keyed-BLAKE2s-256(K_manifest_nonce, random:16 || CREATED:12)`.
   `random` is 16 fresh bytes from `amisnap_random()`. The nonce is
@@ -643,10 +642,10 @@ code and the Python reader changed together.
    Flags rule. E_LINK wording. `.keep` honoured by PRUNE; unknown names left alone,
    tested. VOL_EXCLUDE written and shown by LIST. `alg` 3 defined;
    until zstd.library support exists the C side refuses it by name.
-2. **Sorted writer.** Scanner sorts each directory; ORDER = 1; the
+2. **Sorted writer (done).** Scanner sorts each directory; ORDER = 1; the
    reader checks order when declared. The index still does the lookups
    and now sorts by the same rule. Cross-check extended.
-3. **Streaming.** Streaming `get` on all three backends; WebDAV
+3. **Streaming (done, except RESTORE and packs).** Streaming `get` on all three backends; WebDAV
    tmp-then-MOVE or local spool. Streaming manifest writer and reader.
    Merge walk replaces the index (D7). REC_VOLEND removes the caps
    pre-pass. Gates: #34's acceptance list, peak memory on the 10k

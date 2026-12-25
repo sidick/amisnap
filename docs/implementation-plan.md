@@ -300,7 +300,7 @@ What "investigate" means before committing effort here:
   "verified" means for vendored/hand-written crypto-adjacent code) for
   what might turn out to be a case that's rarely CPU-bound anyway.
 
-### Sorted manifests (2026-12-25)
+### Sorted, streamed manifests (2026-12-25)
 
 First part of #34 (`docs/format-proposal.md`, stage 2). `scan.c` reads
 each directory whole, sorts it and declares REC_SNAP's ORDER; the index
@@ -312,7 +312,30 @@ sort is a bottom-up merge sort (`listsort.c`), so no recursion.
 (VOL_CAPS) goes in REC_VOLEND, after the entries. Unchanged 10k files:
 2151 ticks (~43s), against ~2130 unsorted with two walks.
 
-Next: stream both manifests and drop the index.
+Both manifests of a SNAPSHOT are then streams (stage 3). `base.c`, which
+replaces `index.c`, walks the previous one in step with the scan, and
+`repo_manifest.c` reads and writes them through the backend, encrypted or
+not:
+
+- **Reading** is `get_begin`/`get_read`. WebDAV and S3 make 64KB Range
+  requests, so nothing stays open while a big file uploads.
+- **Writing** goes straight to `tmp/` in a directory. An upload held open
+  for a whole run would hit a server's timeout, so for WebDAV and S3 the
+  manifest is kept in pieces and sent at the end; it is all that grows
+  with the number of files there.
+- WebDAV streamed uploads go to `tmp/` and are then MOVEd. Apache accepts
+  only a full URL as Destination, and only its own; see `webdav_move()`.
+- END_HASH and the MAC come last, so the base is unchecked while in use.
+  If it fails at the end, that attempt is dropped and made again without
+  it. Nothing is committed from a damaged base.
+- An unsorted base counts as none (D7).
+- RESTORE still holds its manifest in memory: it must check all of it
+  before writing anything, and applies metadata in reverse.
+
+Measured on the unchanged 10k-file run, emulated 68030/50, 1MB chip: 1824
+ticks (~36s), down from 2151, with 2MB of fast RAM. The build before
+failed with AMISNAP_ERR_NOMEM at 4MB. `machine-perf.toml` is now set to
+2MB, so run-perf.sh guards this too.
 
 ### Host-CI m68k runner: migrated from vamos to volamos (2026-10-30)
 
@@ -419,8 +442,8 @@ failing in CI since the volamos migration above; `:2` fixes that.
   `SetOwner()`) used opportunistically and runtime-gated per the
   decision above — check the NDK autodocs before using anything newer
   than V37, and never call it without a version guard.
-- RAM target: comfortable on 4MB fast for ~50k files (index streamed/
-  windowed, never fully resident); the encrypted/TLS cloud tier may
+- RAM target: comfortable on 4MB fast for ~50k files (manifests
+  streamed, never fully resident; RESTORE still has its own in memory); the encrypted/TLS cloud tier may
   document 8MB+.
 
 ## Stack management (StackSwap)
@@ -502,13 +525,11 @@ src/core/           portable engine (host CI runs all of it)
                       streaming writer, visitor-based reader enforcing
                       record order, END_COUNT, and the END_HASH
                       self-check                            [done]
-  index.[ch]          local snapshot index: builds a lookup from a
-                      decoded manifest (amisnap_index_build/lookup,
-                      O(n) linear scan for now -- flagged as the
-                      candidate to optimise if the 50k-file benchmark
-                      needs it, not assumed in advance) and implements
-                      the archive-bit skip rule
-                      (amisnap_index_unchanged)                [done]
+  repo_manifest.[ch]  a repository's manifests as streams, both ways,
+                      including encryption                  [done]
+  base.[ch]           the previous snapshot of the same source, read in
+                      step with the scan, and the archive-bit skip rule
+                      (amisnap_entry_unchanged)             [done]
   repo.[ch]           repository layout + operations over a backend:
                       write path (content-addressed objects with
                       exists()-gated dedup, snapshot commit atomic
@@ -761,8 +782,8 @@ tests/              host vector/unit tests (test.h harness) + CI
                     harnesses
 ```
 
-Dependency direction: `cli → repo → (index, manifest, backend)`,
-`index → meta`, everything → hashes. `src/amiga/` implements interfaces
+Dependency direction: `cli → base → repo → (manifest, backend)`,
+`manifest → meta`, everything → hashes. `src/amiga/` implements interfaces
 `src/core/` declares (scan entries, backend I/O); core never includes
 Amiga headers.
 
@@ -787,9 +808,6 @@ full superset metadata):
   volume name/creation date, probed capability set).
 - All multi-byte integers big-endian, all records length-prefixed and
   tagged; unknown tags skippable. Format version in every file header.
-- Local index: a cache derived from the latest manifest, self-healing
-  (re-fetch if missing/stale) — its format may change freely; the
-  manifest format may not.
 - `docs/format.md` is normative; both the C implementation and
   `amisnap_reader.py` cite it, and a CI test asserts a repository
   written by the C code is fully parsed by the Python reader,

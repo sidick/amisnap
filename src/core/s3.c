@@ -966,7 +966,7 @@ static void s3_close(amisnap_backend *be)
 static const amisnap_backend_ops s3_ops = {
     s3_put, s3_get, s3_exists, s3_list, s3_remove, s3_mkcol,
     s3_put_begin, s3_put_append, s3_put_finish, s3_put_abort,
-    s3_get_begin, s3_get_read, s3_get_end,
+    0, s3_get_begin, s3_get_read, s3_get_end,
     s3_close
 };
 

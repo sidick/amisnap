@@ -436,7 +436,7 @@ static void dir_close(amisnap_backend *be)
 static const amisnap_backend_ops dir_ops = {
     dir_put, dir_get, dir_exists, dir_list, dir_remove, dir_mkcol,
     dir_put_begin, dir_put_append, dir_put_finish, dir_put_abort,
-    dir_get_begin, dir_get_read, dir_get_end,
+    1, dir_get_begin, dir_get_read, dir_get_end,
     dir_close
 };
 

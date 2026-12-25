@@ -14,7 +14,7 @@ comment, owner, size) differs from the previous snapshot's record, OR
 its archive bit is currently clear. A file that passes all of those
 checks is reused without the file being opened, read or hashed. In the
 project's own benchmark harness (an emulated 68030 at 50MHz), a repeat
-`SNAPSHOT` of a 10,000-file tree with nothing changed takes about 43
+`SNAPSHOT` of a 10,000-file tree with nothing changed takes about 36
 seconds, against a 60-second target.
 
 `PARANOID` mode (re-reading and re-hashing every "unchanged" file below
@@ -24,16 +24,19 @@ as your everyday default, if you want that extra guarantee.
 
 ## Memory
 
-The incremental index (the previous snapshot's manifest, loaded once per
-`SNAPSHOT` to drive the fast path above) is a genuine, documented memory
-cost at scale: a 10,000-file index needed roughly 8MB of free RAM in the
-project's own testing, once every entry's own content references and a
-full copy of the raw manifest bytes are accounted for. If `SNAPSHOT`
-fails with an out-of-memory error on a very large tree, this index is
-the most likely cause -- reducing the number of files under one
-`SOURCE=`, or backing up in smaller pieces, are the practical
-workarounds today. A much larger (50,000+ file) target would benefit
-from a real memory-efficiency pass this index hasn't had yet.
+`SNAPSHOT` reads the previous snapshot's file list and writes the new one
+a piece at a time, so the number of files hardly matters. The 10,000-file
+test above runs on an emulated Amiga with 2MB of fast RAM. Two things do
+grow:
+
+- the listing of the drawer being read, and of those above it, is held in
+  memory: a single drawer with very many files needs more;
+- with a WebDAV or S3 destination the new list is kept in memory until the
+  end, about 135 bytes per file.
+
+`RESTORE` still loads the whole file list, because it checks all of it
+before it writes anything. Restoring a very large snapshot needs several
+megabytes; restoring one part of it with `SUBTREE=` does not reduce that.
 
 ## Large files: chunking
 

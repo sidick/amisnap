@@ -45,6 +45,7 @@ typedef struct {
     /* HTTP Basic auth; both NULL = no Authorization header sent. */
     const char *username;
     const char *password;
+    int tls; /* 1 if `transport` speaks TLS: the server is then known as https:// */
 } amisnap_webdav_config;
 
 /* `transport` is borrowed (must outlive `out`, same convention as

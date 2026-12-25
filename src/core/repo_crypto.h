@@ -68,12 +68,12 @@ void amisnap_repo_object_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE]
                                 uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE]);
 
 /* Manifest nonce = first 12 bytes of keyed-BLAKE2s-256(key=manifest nonce
- * key, message=END_HASH || snapid). Those two decide every byte of the
- * manifest, so the nonce repeats only if the whole plaintext does. The
- * snapid alone is not enough: delete the newest snapshot while the clock
- * is behind, and the next one gets the same id. */
+ * subkey, message=salt || snapid). `salt` is fresh random bytes: a
+ * snapid alone can come round again, once the newest snapshot has been
+ * pruned. Known before the first byte is written, so a manifest can be
+ * encrypted as it grows. Readers use the stored nonce as it is. */
 void amisnap_repo_manifest_nonce(const uint8_t subkey_nonce[AMISNAP_REPO_KEY_SIZE],
-                                  const uint8_t end_hash[32], const uint8_t snapid[16],
+                                  const uint8_t salt[16], const uint8_t snapid[16],
                                   uint8_t nonce_out[AMISNAP_REPO_NONCE_SIZE]);
 
 /* Encrypts `plaintext`/`len` into `out` (caller-allocated, must hold at
