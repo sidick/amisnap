@@ -345,8 +345,13 @@ static int dir_list(amisnap_backend *be, const char *prefix,
     if (rc != AMISNAP_OK) return rc;
 
     d = opendir(path);
-    if (!d)
-        return (errno == ENOENT) ? AMISNAP_OK : AMISNAP_ERR_IO;
+    if (!d) {
+        /* A missing directory is an empty listing (backend.h). Ask
+         * stat(), not opendir()'s errno: libnix's opendir() leaves errno
+         * at 0, which made this an I/O error on the Amiga. */
+        struct stat st;
+        return (stat(path, &st) != 0 && errno == ENOENT) ? AMISNAP_OK : AMISNAP_ERR_IO;
+    }
 
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
