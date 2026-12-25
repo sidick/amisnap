@@ -13,6 +13,8 @@ typedef struct {
     char *host;         /* bare hostname/dotted-quad, for transport_connect() */
     uint16_t port;
     int tls;
+    int tmp_ready;      /* tmp/ exists */
+    int move_form;      /* which kind of Destination the server takes, see try_move() */
     char *host_header;  /* "host" or "host:port", for the HTTP Host header */
     char *base_path;    /* "" (root) or "/dav/amisnap" form, no trailing slash */
     char *auth_header;  /* "Basic <b64>" or NULL */
@@ -441,17 +443,95 @@ int amisnap_webdav_parse_url(const char *url, amisnap_webdav_url *out)
 
 /* --- amisnap_backend_ops --- */
 
+static int webdav_exists(amisnap_backend *be, const char *key);
+
+/* Where `key` is uploaded: "tmp/<last part of key>". Makes tmp/ the first
+ * time. */
+static int tmp_key(webdav_ctx *ctx, const char *key, char out[AMISNAP_WEBDAV_MAX_PATH])
+{
+    const char *slash = strrchr(key, '/');
+    int n = snprintf(out, AMISNAP_WEBDAV_MAX_PATH, "tmp/%s", slash ? slash + 1 : key);
+
+    if (n < 0 || n >= AMISNAP_WEBDAV_MAX_PATH) return AMISNAP_ERR_MALFORMED;
+    if (!ctx->tmp_ready) {
+        int rc = mkcol_parents(ctx, out);
+        if (rc != AMISNAP_OK) return rc;
+        ctx->tmp_ready = 1;
+    }
+    return AMISNAP_OK;
+}
+
+/* One MOVE. Destination: Apache insists on a full URL, and refuses one that
+ * isn't its own (502). Behind a proxy that adds TLS, its own is http://
+ * whatever we connected to. So try both, then the bare path RFC 4918 also
+ * allows, and remember what worked. A refusal changes nothing. */
+static int try_move(webdav_ctx *ctx, const char *from, const char *to, int *status)
+{
+    char dest[AMISNAP_WEBDAV_MAX_PATH];
+    int form;
+
+    for (form = ctx->move_form; form < 3; form++) {
+        const char *scheme = form == 2 ? "" : (form == 0) == (ctx->tls != 0) ? "https://" : "http://";
+        amisnap_http_header hdrs[2];
+        amisnap_http_response resp;
+        amisnap_buf req;
+        int rc, n = snprintf(dest, sizeof(dest), "%s%s%s/%s", scheme, form == 2 ? "" : ctx->host_header,
+                             ctx->base_path, to);
+
+        if (n < 0 || (size_t)n >= sizeof(dest)) return AMISNAP_ERR_MALFORMED;
+        hdrs[0].name = "Destination";
+        hdrs[0].value = dest;
+        hdrs[1].name = "Overwrite";
+        hdrs[1].value = "T";
+        rc = webdav_build(ctx, "MOVE", from, hdrs, 2, NULL, 0, &req);
+        if (rc != AMISNAP_OK) return rc;
+        rc = webdav_exchange(ctx, &req, &resp);
+        amisnap_buf_free(&req);
+        if (rc != AMISNAP_OK) return rc;
+        *status = resp.status_code;
+        amisnap_http_response_free(&resp);
+        if (*status != 400 && *status != 502) {
+            ctx->move_form = form;
+            break;
+        }
+    }
+    return AMISNAP_OK;
+}
+
+/* Gives a finished upload its real name. A dropped connection leaves a
+ * short file under the name being uploaded to on some servers, and a short
+ * object under its real name would pass for one already stored. */
+static int webdav_move(amisnap_backend *be, const char *from, const char *to)
+{
+    webdav_ctx *ctx = (webdav_ctx *)be->ctx;
+    int status = 0, rc;
+
+    rc = try_move(ctx, from, to, &status);
+    if (rc != AMISNAP_OK) return rc;
+    if (status == 404 && webdav_exists(be, from) == 0)
+        /* Done already: the reply was lost and webdav_exchange() asked again. */
+        return webdav_exists(be, to) == 1 ? AMISNAP_OK : AMISNAP_ERR_IO;
+    if (status != 201 && status != 204) {
+        /* 409 by the RFC, but servers vary: no such parent collection. Only
+         * now, because making sure beforehand costs requests per object. */
+        rc = mkcol_parents(ctx, to);
+        if (rc == AMISNAP_OK) rc = try_move(ctx, from, to, &status);
+        if (rc != AMISNAP_OK) return rc;
+    }
+    return status == 201 || status == 204 ? AMISNAP_OK : AMISNAP_ERR_IO;
+}
+
 static int webdav_put(amisnap_backend *be, const char *key, const void *data, size_t len)
 {
     webdav_ctx *ctx = (webdav_ctx *)be->ctx;
+    char tmp[AMISNAP_WEBDAV_MAX_PATH];
     amisnap_buf req;
     amisnap_http_response resp;
     int rc;
 
-    rc = mkcol_parents(ctx, key);
+    rc = tmp_key(ctx, key, tmp);
     if (rc != AMISNAP_OK) return rc;
-
-    rc = webdav_build(ctx, "PUT", key, NULL, 0, data, len, &req);
+    rc = webdav_build(ctx, "PUT", tmp, NULL, 0, data, len, &req);
     if (rc != AMISNAP_OK) return rc;
     rc = webdav_exchange(ctx, &req, &resp);
     amisnap_buf_free(&req);
@@ -459,7 +539,7 @@ static int webdav_put(amisnap_backend *be, const char *key, const void *data, si
 
     rc = (resp.status_code / 100 == 2) ? AMISNAP_OK : AMISNAP_ERR_IO;
     amisnap_http_response_free(&resp);
-    return rc;
+    return rc == AMISNAP_OK ? webdav_move(be, tmp, key) : rc;
 }
 
 static int webdav_get(amisnap_backend *be, const char *key, amisnap_buf *out)
@@ -643,7 +723,7 @@ typedef struct {
     webdav_ctx *ctx;
     void *conn;
     char *key;   /* the final name */
-    char *tmp;   /* where it is uploaded: "tmp/<last part of key>" */
+    char *tmp;   /* see tmp_key() */
     int failed; /* AMISNAP_OK, or the first error an append() hit -- once set,
                  * every further append()/finish() call just reports it back
                  * rather than trying to keep writing to a socket already
@@ -657,79 +737,26 @@ static void put_handle_free(webdav_put_handle *h)
     free(h);
 }
 
-static int webdav_try_move(webdav_ctx *ctx, const char *from, const char *dest, int *status)
-{
-    amisnap_http_header hdrs[2];
-    amisnap_http_response resp;
-    amisnap_buf req;
-    int rc;
-
-    hdrs[0].name = "Destination";
-    hdrs[0].value = dest;
-    hdrs[1].name = "Overwrite";
-    hdrs[1].value = "T";
-    rc = webdav_build(ctx, "MOVE", from, hdrs, 2, NULL, 0, &req);
-    if (rc != AMISNAP_OK) return rc;
-    /* A MOVE must not be repeated blindly, so not on a connection that may
-     * have gone stale: webdav_exchange() doesn't retry a fresh one. */
-    if (ctx->conn) amisnap_transport_close(ctx->transport, ctx->conn);
-    ctx->conn = NULL;
-    rc = webdav_exchange(ctx, &req, &resp);
-    amisnap_buf_free(&req);
-    if (rc != AMISNAP_OK) return rc;
-    *status = resp.status_code;
-    amisnap_http_response_free(&resp);
-    return AMISNAP_OK;
-}
-
-/* A dropped connection leaves a short file under the upload's name on some
- * servers, so that name is a temporary one until all of it has arrived.
- *
- * Destination: Apache insists on a full URL, and refuses one that isn't its
- * own (502). Behind a proxy that adds TLS, its own is http:// whatever we
- * connected to. So try both, then the bare path RFC 4918 also allows. A
- * refusal changes nothing on the server. */
-static int webdav_move(webdav_ctx *ctx, const char *from, const char *to)
-{
-    char dest[AMISNAP_WEBDAV_MAX_PATH];
-    int attempt, status = 0, rc;
-
-    for (attempt = 0; attempt < 3; attempt++) {
-        const char *scheme = attempt == 2 ? "" : (attempt == 0) == (ctx->tls != 0) ? "https://" : "http://";
-        int n = snprintf(dest, sizeof(dest), "%s%s%s/%s", scheme, attempt == 2 ? "" : ctx->host_header,
-                         ctx->base_path, to);
-
-        if (n < 0 || (size_t)n >= sizeof(dest)) return AMISNAP_ERR_MALFORMED;
-        rc = webdav_try_move(ctx, from, dest, &status);
-        if (rc != AMISNAP_OK) return rc;
-        if (status != 400 && status != 502) break;
-    }
-    return status == 201 || status == 204 ? AMISNAP_OK : AMISNAP_ERR_IO;
-}
-
 static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_out)
 {
     webdav_ctx *ctx = (webdav_ctx *)be->ctx;
     webdav_put_handle *h;
     amisnap_http_header hdr;
     amisnap_buf req;
-    const char *base = strrchr(key, '/');
+    char tmp[AMISNAP_WEBDAV_MAX_PATH];
     int rc;
 
-    base = base ? base + 1 : key;
-    rc = mkcol_parents(ctx, key);
-    if (rc == AMISNAP_OK) rc = mkcol_parents(ctx, "tmp/x");
+    rc = tmp_key(ctx, key, tmp);
     if (rc != AMISNAP_OK) return rc;
 
     h = (webdav_put_handle *)calloc(1, sizeof(*h));
     if (!h) return AMISNAP_ERR_NOMEM;
     h->key = dup_str(key);
-    h->tmp = (char *)malloc(strlen(base) + 5);
+    h->tmp = dup_str(tmp);
     if (!h->key || !h->tmp) {
         put_handle_free(h);
         return AMISNAP_ERR_NOMEM;
     }
-    sprintf(h->tmp, "tmp/%s", base);
     h->ctx = ctx;
     h->conn = NULL;
     h->failed = AMISNAP_OK;
@@ -792,7 +819,6 @@ static int webdav_put_finish(amisnap_backend *be, void *handle)
     int rc = h->failed;
     int have_resp = 0;
 
-    (void)be;
     if (rc == AMISNAP_OK)
         rc = amisnap_transport_send(h->ctx->transport, h->conn, "0\r\n\r\n", 5);
 
@@ -822,7 +848,7 @@ static int webdav_put_finish(amisnap_backend *be, void *handle)
         amisnap_http_response_free(&resp);
     }
     if (rc == AMISNAP_OK)
-        rc = webdav_move(h->ctx, h->tmp, h->key);
+        rc = webdav_move(be, h->tmp, h->key);
 
     put_handle_free(h);
     return rc;

@@ -323,8 +323,12 @@ not:
   for a whole run would hit a server's timeout, so for WebDAV and S3 the
   manifest is kept in pieces and sent at the end; it is all that grows
   with the number of files there.
-- WebDAV streamed uploads go to `tmp/` and are then MOVEd. Apache accepts
-  only a full URL as Destination, and only its own; see `webdav_move()`.
+- Every WebDAV upload goes to `tmp/` and is then MOVEd: a short object
+  left at its real name by a dropped connection would pass for one already
+  stored. Apache accepts only a full URL as Destination, and only its own;
+  see `try_move()`. Parent collections are made only when the MOVE fails,
+  so a new object costs PUT and MOVE, where it was a PUT and a MKCOL for
+  every level of its path.
 - END_HASH and the MAC come last, so the base is unchecked while in use.
   If it fails at the end, that attempt is dropped and made again without
   it. Nothing is committed from a damaged base.

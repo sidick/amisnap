@@ -46,6 +46,9 @@ will follow the project's usual `VERSION.REVISION` scheme
   snapshot's file list. See [Performance](Performance.md#memory). The
   first backup after updating reads every file once, because lists from
   earlier builds aren't in the order this needs.
+- **Safer WebDAV uploads**: a file gets its real name on the server only
+  once all of it has arrived, so a dropped connection can't leave a
+  broken one behind. It also takes fewer requests than before.
 - **Movable repositories**: a repository copied from an OFS or FFS disk,
   which shortens the names of its files, now works in its new place.
 - **Safer pruning**: `KEEP_LAST=<n>` counts each `SOURCE=` separately.
