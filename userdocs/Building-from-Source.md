@@ -33,8 +33,8 @@ same Docker image the project's own CI uses instead:
 $ make m68k-docker
 ```
 
-(needs `docker` on `PATH`; pulls `ghcr.io/sidick/amiga-dev` on first
-use).
+(needs `docker` on `PATH`; pulls `ghcr.io/sidick/amiga-dev:2`, which
+carries GCC 16.2, on first use).
 
 ## Building the Aminet-shaped release archive
 

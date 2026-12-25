@@ -313,8 +313,9 @@ both emulators, and ran clean under volamos exactly as it did under
 vamos (confirmed via a real cross-build + run, both before and after
 the Makefile/path changes).
 
-Deliberately **not** rolled into the shared `ghcr.io/sidick/amiga-dev`
-image -- that stays vamos-only (sibling projects, e.g. AmiAuth, using
+**Superseded (2026-12-25):** `amiga-dev:2` ships volamos, see the next
+section. Originally: deliberately **not** rolled into the shared
+`ghcr.io/sidick/amiga-dev` image -- that stays vamos-only (sibling projects, e.g. AmiAuth, using
 it for their own vamos-based tests are unaffected). `volamos` is
 assumed to already be on PATH wherever `test-host` actually runs, the
 same convention this Makefile already uses for `m68k-amigaos-gcc` and
@@ -328,6 +329,30 @@ now tracks this as a real opportunity to genuinely exercise that
 module (today cross-build-verified only) against `tests/webdav/`'s
 existing mini server over real loopback TCP, rather than only
 cross-build-verifying it. Not built yet.
+
+### Toolchain: amiga-dev:2 and GCC 16.2 (2026-12-25)
+
+The m68k build moved from `ghcr.io/sidick/amiga-dev:1` (GCC 6.5.0b) to
+`:2` (GCC 16.2, volamos included, native arm64) in the Makefile, CI and
+the release workflow. `:1` has no volamos, so `test-host` had been
+failing in CI since the volamos migration above; `:2` fixes that.
+
+- **StackSwap is now one asm block.** `stackswap.c` used to call
+  `StackSwap(); fn(arg); StackSwap();` from C, which is only correct if
+  the compiler addresses locals through a frame pointer. GCC 6.5.0b
+  did; GCC 16.2 at `-O2` does not, and passed the second swap a struct
+  read from the wrong stack. `make stackswap-volamos-test` caught it.
+- **Still `-noixemul` (libnix), not 16.2's default newlib.** amiga-dev's
+  README says 16.2's libnix does not link on rc28; AmiSnap does link
+  and run with it. The newlib build links and prints `HELP` under
+  volamos, but on a real Kickstart 3.1 ROM (Copperline) the commands,
+  test fixtures included, never complete. Cause not investigated.
+- **On-target comparison, 6.5.0b vs 16.2 (both libnix):** `run.sh`,
+  `run-ffs.sh`, `run-uaem.sh` and `run-webdav.sh` pass on both. The
+  binary is 199144 bytes, down from 212748.
+- **`run-perf.sh` misses its 60s gate on both compilers**, so this is
+  not a toolchain regression: 3038 ticks before the move, 3112 (~62s)
+  after, about 2% slower.
 
 ## Minimum requirements
 

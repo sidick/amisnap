@@ -45,7 +45,7 @@ The core engine is portable C; host tests build with any C compiler.
 ```sh
 make test          # build + run host-side unit/vector tests
 make m68k          # cross-build the Amiga binary (needs amiga-gcc on PATH)
-make m68k-docker   # same, inside the ghcr.io/sidick/amiga-dev container
+make m68k-docker   # same, inside the ghcr.io/sidick/amiga-dev:2 container (GCC 16.2)
 make dist          # package build/dist/AmiSnap.lha for Aminet
 make guide         # build build/AmiSnap.guide (AmigaGuide docs, from userdocs/)
 ```

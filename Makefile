@@ -73,8 +73,11 @@ TEST_HDRS  := $(wildcard tests/*.h)
 ALL_HDRS   := $(CORE_HDRS) $(AMIGA_HDRS) $(TEST_HDRS)
 
 # --- Containerised cross-build: same image as CI ---
+# :2 is GCC 16.2 (default) plus volamos, and is multi-arch, so no
+# --platform: it runs natively on arm64 hosts. Keep the tag in step with
+# amiga-dev-image in .github/workflows/{ci,release}.yml.
 DOCKER          ?= docker
-AMIGA_GCC_IMAGE ?= ghcr.io/sidick/amiga-dev:1
+AMIGA_GCC_IMAGE ?= ghcr.io/sidick/amiga-dev:2
 # Run as the calling user so bind-mounted build/ output isn't root-owned
 # on Linux hosts (breaks later non-Docker steps like `make dist`; found
 # for real in sibling AmiAuth's release rehearsal).
@@ -323,7 +326,7 @@ m68k: | $(BUILD)/.dir
 		-o $(BUILD)/AmiSnap
 
 m68k-docker:
-	$(DOCKER) run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR)":/work -w /work \
+	$(DOCKER) run --rm $(DOCKER_USER) -v "$(CURDIR)":/work -w /work \
 		$(AMIGA_GCC_IMAGE) sh -lc 'PATH=/opt/amiga/bin:$$PATH make m68k'
 
 # --- lha: build the real LHa for UNIX (archive-capable), pinned ------------

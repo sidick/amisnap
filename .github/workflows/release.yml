@@ -36,6 +36,8 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       project-name: AmiSnap
+      # Same image as ci.yml: ship what CI tested.
+      amiga-dev-image: ghcr.io/sidick/amiga-dev:2
       lha-path: build/dist/AmiSnap.lha
       readme-path: build/dist/AmiSnap.readme
       category: disk/bakup

@@ -79,7 +79,7 @@ make test-host     # everything CI runs on the host: test + volamos +
                    #   cross-check + webdav-check + s3-check
 make test-target   # on-target harness (Copperline) + fixtures
 make m68k          # cross-build build/AmiSnap (m68k-amigaos-gcc on PATH)
-make m68k-docker   # same, inside ghcr.io/sidick/amiga-dev
+make m68k-docker   # same, inside ghcr.io/sidick/amiga-dev:2 (GCC 16.2)
 make guide         # build/AmiSnap.guide from userdocs/
 make lint          # semgrep
 make dist          # build/dist/AmiSnap.lha + .readme for Aminet

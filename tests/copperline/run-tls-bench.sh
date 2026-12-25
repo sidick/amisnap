@@ -96,8 +96,8 @@ SDK_DEV=$(echo "$sdk_out" | sed -n 1p)
 [ -d "$SDK_DEV" ] || { echo "FAIL: fetch-amissl-sdk.sh did not return a valid SDK path" >&2; exit 1; }
 
 BIN="$ROOT/build/tlsbench"
-docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
-    -v "$ROOT":/work -v "$SDK_DEV":/amissl-sdk -w /work ghcr.io/sidick/amiga-dev:1 sh -lc \
+docker run --rm --user "$(id -u):$(id -g)" \
+    -v "$ROOT":/work -v "$SDK_DEV":/amissl-sdk -w /work ghcr.io/sidick/amiga-dev:2 sh -lc \
     'PATH=/opt/amiga/bin:$PATH m68k-amigaos-gcc -std=c99 -O2 -Wall -Wextra -m68020 -msoft-float -noixemul \
      -Isrc/core -Isrc/amiga -I/amissl-sdk/include \
      src/core/tlv.c src/amiga/socket.c tests/copperline/tlsbench.c \

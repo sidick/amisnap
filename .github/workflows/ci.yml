@@ -30,6 +30,11 @@ concurrency:
 jobs:
   ci:
     uses: sidick/amiga-workflows/.github/workflows/build-test.yml@v1
+    with:
+      # GCC 16.2 + volamos (test-host needs both); the workflow's own
+      # default is still :1. Keep in step with the Makefile's
+      # AMIGA_GCC_IMAGE and release.yml.
+      amiga-dev-image: ghcr.io/sidick/amiga-dev:2
 
   readme-lint:
     name: Validate AmiSnap.readme against Aminet's rules
