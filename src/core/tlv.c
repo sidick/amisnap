@@ -240,6 +240,9 @@ int amisnap_read_header(const uint8_t *data, size_t len, uint8_t expect_ftype,
     if (data[5] != AMISNAP_FORMAT_VERSION)
         return AMISNAP_ERR_MALFORMED;
 
+    if (data[7] & 0xFEu) /* low byte: must be understood; bit 0 is the caller's */
+        return AMISNAP_ERR_MALFORMED;
+
     *flags_out = amisnap_get_be16(data + 6);
     *body_start = 8;
     return AMISNAP_OK;

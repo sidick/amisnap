@@ -11,71 +11,80 @@
 
 #define SNAPID_KEY_LEN 32   /* "snapshots/" + 16 + ".mf" + NUL, generous */
 
-/* A growable, sortable set of lowercase-hex object-hash strings (64
- * chars + NUL each) -- the "mark" set. Comparing filenames as hex
- * strings sidesteps writing a hex decoder: every object's on-disk name
- * already *is* its hash in this exact format (repo.c's own
- * amisnap_repo_object_key), or the start of it: is_garbage_object(). */
-typedef struct {
-    char (*hashes)[65];
-    size_t count, cap;
-} hashset;
-
-static const char HEXD[] = "0123456789abcdef";
-
-static int hashset_add(hashset *hs, const uint8_t hash[32])
-{
-    size_t i;
-
-    if (hs->count == hs->cap) {
-        size_t newcap = hs->cap ? hs->cap * 2 : 256;
-        char (*newarr)[65] = (char (*)[65])realloc(hs->hashes, newcap * sizeof(*newarr));
-        if (!newarr) return AMISNAP_ERR_NOMEM;
-        hs->hashes = newarr;
-        hs->cap = newcap;
-    }
-    for (i = 0; i < 32; i++) {
-        hs->hashes[hs->count][i * 2]     = HEXD[hash[i] >> 4];
-        hs->hashes[hs->count][i * 2 + 1] = HEXD[hash[i] & 0x0Fu];
-    }
-    hs->hashes[hs->count][64] = '\0';
-    hs->count++;
-    return AMISNAP_OK;
-}
-
-static int hexcmp(const void *a, const void *b)
-{
-    return strcmp((const char *)a, (const char *)b);
-}
-
 /* OFS and FFS silently cut a file name at 30 characters, and list it back
  * that way: 120 bits of the hash, still unique. Nothing shorter can be an
  * object of ours. */
 #define MIN_OBJECT_NAME 30
+#define KEY_BYTES (MIN_OBJECT_NAME / 2)
+
+/* The marked objects, each once however many snapshots refer to it: a hash
+ * table of the part of the hash that every object's name has. */
+typedef struct {
+    uint8_t (*slots)[KEY_BYTES + 1]; /* the last byte is 1 if in use */
+    size_t count, cap;               /* cap is a power of two, or 0 */
+} hashset;
+
+/* The slot that holds `key`, or the free one where it belongs. There is
+ * always a free one. */
+static uint8_t *hashset_slot(const hashset *hs, const uint8_t *key)
+{
+    size_t i = amisnap_get_be32(key) & (hs->cap - 1);
+
+    while (hs->slots[i][KEY_BYTES] && memcmp(hs->slots[i], key, KEY_BYTES) != 0)
+        i = (i + 1) & (hs->cap - 1);
+    return hs->slots[i];
+}
+
+static int hashset_add(hashset *hs, const uint8_t hash[32])
+{
+    uint8_t *slot;
+
+    if (hs->count >= hs->cap / 4 * 3) {
+        hashset grown;
+        size_t i;
+
+        grown.cap = hs->cap ? hs->cap * 2 : 256;
+        grown.count = hs->count;
+        grown.slots = (uint8_t (*)[KEY_BYTES + 1])calloc(grown.cap, sizeof(*grown.slots));
+        if (!grown.slots) return AMISNAP_ERR_NOMEM;
+        for (i = 0; i < hs->cap; i++)
+            if (hs->slots[i][KEY_BYTES])
+                memcpy(hashset_slot(&grown, hs->slots[i]), hs->slots[i], sizeof(*hs->slots));
+        free(hs->slots);
+        *hs = grown;
+    }
+    slot = hashset_slot(hs, hash);
+    if (!slot[KEY_BYTES]) {
+        memcpy(slot, hash, KEY_BYTES);
+        slot[KEY_BYTES] = 1;
+        hs->count++;
+    }
+    return AMISNAP_OK;
+}
 
 /* May the sweep delete objects/<hh>/<name>? Only if it is an object name,
- * full or cut short, that no marked hash starts with. Anything else is
- * not ours, or not understood, and stays. */
+ * full or cut short, of no marked object. Anything else is not ours, or
+ * not understood, and stays. */
 static int is_garbage_object(const hashset *hs, const char *name)
 {
-    char key[65];
-    size_t len = strlen(name), lo = 0, hi = hs->count, i;
+    uint8_t key[KEY_BYTES];
+    size_t len = strlen(name), i;
 
     if (len < MIN_OBJECT_NAME || len > 64)
         return 0;
+    memset(key, 0, sizeof(key));
     for (i = 0; i < len; i++) {
         char c = name[i];
-        if (c >= 'A' && c <= 'F') c = (char)(c + 32); /* case-folding filesystem */
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-            return 0;
-        key[i] = c;
+        int digit;
+
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10; /* case-folding filesystem */
+        else return 0;
+        if (i < MIN_OBJECT_NAME)
+            key[i / 2] = (uint8_t)(key[i / 2] << 4 | digit);
     }
-    while (lo < hi) { /* first marked hash whose first `len` chars are >= key */
-        size_t mid = lo + (hi - lo) / 2;
-        if (strncmp(hs->hashes[mid], key, len) < 0) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo == hs->count || strncmp(hs->hashes[lo], key, len) != 0;
+    return hs->cap == 0 || !hashset_slot(hs, key)[KEY_BYTES];
 }
 
 /* --- mark: decode every surviving manifest, collect every E_CONTENT
@@ -218,6 +227,15 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
 
     memset(result, 0, sizeof(*result));
 
+    /* All of them first: a refusal deletes nothing. */
+    for (i = 0; i < delete_count; i++) {
+        char key[SNAPID_KEY_LEN + 2];
+        snprintf(key, sizeof(key), "snapshots/%s.keep", delete_snapids[i]);
+        rc = amisnap_backend_exists(repo, key);
+        if (rc < 0) return rc;
+        if (rc) return AMISNAP_ERR_PROTECTED;
+    }
+
     /* Step 1 (format.md "Prune"): delete target manifests -- always
      * manifest-first, before anything below ever touches objects/. */
     for (i = 0; i < delete_count; i++) {
@@ -237,7 +255,7 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
     msc.status = AMISNAP_OK;
     rc = amisnap_repo_list_snapshots(repo, mark_snap_cb, &msc);
     if (rc == AMISNAP_OK) rc = msc.status;
-    if (rc != AMISNAP_OK) { free(hs.hashes); return rc; }
+    if (rc != AMISNAP_OK) { free(hs.slots); return rc; }
 
     /* Refuse to sweep objects/ when the mark pass saw ZERO surviving
      * snapshots and this run deleted none of its own -- because in
@@ -258,11 +276,9 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
      * trade, and rare, since a normal run never leaves a repo with
      * objects but no snapshots.) */
     if (msc.seen == 0 && result->snapshots_deleted == 0) {
-        free(hs.hashes);
+        free(hs.slots);
         return AMISNAP_ERR_MISSING_FIELD;
     }
-
-    if (hs.count) qsort(hs.hashes, hs.count, sizeof(*hs.hashes), hexcmp);
 
     /* Step 3: sweep -- objects/ first, then tmp/ (order between these
      * two doesn't matter for correctness, only manifests-before-
@@ -272,7 +288,7 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
     sbc.result = result;
     sbc.status = AMISNAP_OK;
     rc = amisnap_backend_list(repo, "objects", sweep_bucket_cb, &sbc);
-    free(hs.hashes);
+    free(hs.slots);
     if (rc == AMISNAP_OK) rc = sbc.status;
     if (rc != AMISNAP_OK) return rc;
 
@@ -307,22 +323,51 @@ static int copy_first_root(void *user, const amisnap_volume_meta *vol)
     return 0;
 }
 
+#define KEPT 2
+
+typedef struct {
+    const char (*ids)[17];
+    size_t count;
+    unsigned char *del;
+} keep_ctx;
+
+static void note_keep(void *user, const char *name)
+{
+    keep_ctx *kc = (keep_ctx *)user;
+    size_t i;
+
+    if (strlen(name) != 21 || strcmp(name + 16, ".keep") != 0) return;
+    for (i = 0; i < kc->count; i++)
+        if (memcmp(kc->ids[i], name, 16) == 0) kc->del[i] = KEPT;
+}
+
 int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
                              const char (*ids)[17], size_t count, size_t keep,
                              unsigned char *del, size_t *bad)
 {
     source_group *groups = NULL;
     size_t ngroups = 0, i, g;
-    int rc = AMISNAP_OK;
+    keep_ctx kc;
+    int rc;
 
     *bad = count;
-    memset(del, keep == 0 ? 1 : 0, count);
-    if (keep == 0 || keep >= count)
-        return AMISNAP_OK;
+    memset(del, 0, count);
+    if (keep >= count) return AMISNAP_OK;
+
+    kc.ids = ids;
+    kc.count = count;
+    kc.del = del;
+    rc = amisnap_backend_list(repo, "snapshots", note_keep, &kc);
+    if (rc != AMISNAP_OK) return rc;
 
     for (i = count; i-- > 0; ) { /* newest first */
         root_copy root;
         amisnap_manifest_visitor v;
+
+        if (del[i] == KEPT || keep == 0) { /* kept, and doesn't count */
+            del[i] = del[i] != KEPT;
+            continue;
+        }
 
         memset(&root, 0, sizeof(root));
         memset(&v, 0, sizeof(v));

@@ -134,6 +134,7 @@ int main(int argc, char **argv)
     amisnap_repo_writer rw;
     amisnap_snap_meta snap;
     amisnap_volume_meta vol;
+    amisnap_exclude_list exclude;
     amisnap_entry_meta e;
     char snapid[17];
     static const char readme_content[] = "Hello from AmiSnap\n";
@@ -187,6 +188,13 @@ int main(int argc, char **argv)
     vol.has_caps = 1;
     vol.maxnamelen = 30;
     vol.caps_flags = 1; /* bit 0: owner support observed */
+    {
+        static const char rules[] = "# comment\n#?.info\nT/\n/Trash\nWork/old/\n";
+
+        if (amisnap_exclude_parse(rules, sizeof(rules) - 1, &exclude) != AMISNAP_OK) return 1;
+        vol.has_exclude = 1;
+        vol.exclude = &exclude;
+    }
     if (amisnap_repo_writer_volume(&rw, &vol) != AMISNAP_OK) {
         fprintf(stderr, "gen_sample_repo: writer_volume failed\n");
         return 1;

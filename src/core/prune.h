@@ -38,6 +38,9 @@ typedef struct {
  * harmless garbage for the next prune run to collect, never a manifest
  * referencing a deleted object.
  *
+ * If any of them has a snapshots/<snapid>.keep marker, nothing at all is
+ * deleted: AMISNAP_ERR_PROTECTED.
+ *
  * A delete_snapids entry that doesn't exist (already pruned, a typo)
  * is not an error -- idempotent, matching amisnap_backend_remove's own
  * AMISNAP_ERR_NOT_FOUND being expected/ignorable here. Any other
@@ -57,7 +60,8 @@ int amisnap_prune_execute(amisnap_backend *repo, const amisnap_repo_subkeys *sub
 /* Retention: keep the newest `keep` snapshots of EACH source (VOL_ROOT),
  * so a rarely backed up volume isn't pushed out by a frequent one.
  * `ids` holds every snapid in the repository, ascending. Sets del[i] to 1
- * for each one to delete, else 0; deletes nothing itself.
+ * for each one to delete, else 0; deletes nothing itself. Snapshots with a
+ * .keep marker are kept, and don't count towards `keep`.
  *
  * A manifest that can't be read has no known source, so nothing can be
  * decided safely: returns the error, with *bad set to its index. (*bad is

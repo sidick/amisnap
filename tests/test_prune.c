@@ -186,6 +186,104 @@ static void keep_last_tests(void)
     amisnap_backend_close(&repo);
 }
 
+/* snapshots/<id>.keep: never deleted, and not counted. */
+static void protect_tests(void)
+{
+    amisnap_backend repo;
+    amisnap_prune_result result;
+    char ids[4][17], key[64];
+    const char *delete_ids[2];
+    unsigned char del[4];
+    size_t bad;
+    int i;
+
+    TEST_CHECK(system("rm -rf " REPODIR "-protect") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-protect", &repo) == AMISNAP_OK);
+    for (i = 0; i < 4; i++) {
+        char tag[8];
+        snprintf(tag, sizeof(tag), "p%d", i);
+        commit_snapshot(&repo, 3000 + (uint32_t)i, tag, ids[i]);
+    }
+    snprintf(key, sizeof(key), "snapshots/%s.keep", ids[1]);
+    TEST_CHECK(amisnap_backend_put(&repo, key, "", 0) == AMISNAP_OK);
+    /* Names we don't know are not ours to touch. */
+    TEST_CHECK(amisnap_backend_put(&repo, "packs/0/x", "x", 1) == AMISNAP_OK);
+    TEST_CHECK(amisnap_backend_put(&repo, "snapshots/notes", "x", 1) == AMISNAP_OK);
+
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 4, 2, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\1\0\0\0", 4) == 0);
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 4, 0, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\1\0\1\1", 4) == 0);
+
+    delete_ids[0] = ids[0];
+    delete_ids[1] = ids[1];
+    TEST_CHECK(amisnap_prune_execute(&repo, NULL, delete_ids, 2, &result) == AMISNAP_ERR_PROTECTED);
+    TEST_CHECK(result.snapshots_deleted == 0);
+    snprintf(key, sizeof(key), "snapshots/%s.mf", ids[0]);
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 1);
+    TEST_CHECK(amisnap_prune_execute(&repo, NULL, delete_ids, 1, &result) == AMISNAP_OK);
+    TEST_CHECK(result.snapshots_deleted == 1 && result.objects_deleted == 1);
+    TEST_CHECK(amisnap_backend_exists(&repo, "packs/0/x") == 1);
+    TEST_CHECK(amisnap_backend_exists(&repo, "snapshots/notes") == 1);
+    amisnap_backend_close(&repo);
+}
+
+/* Enough objects for the mark set to grow several times: exactly the ones
+ * only the deleted snapshot had must go. */
+static void many_objects_tests(void)
+{
+    enum { MANY = 1500 }; /* a: 0..999, b: 500..1499 */
+    amisnap_backend repo;
+    amisnap_prune_result result;
+    amisnap_verify_result vr;
+    char ids[2][17], data[16], key[AMISNAP_OBJECT_KEY_LEN];
+    const char *delete_ids[1];
+    uint8_t hash[32];
+    int s, i, wrong = 0;
+
+    TEST_CHECK(system("rm -rf " REPODIR "-many") == 0);
+    TEST_CHECK(amisnap_backend_dir_open(REPODIR "-many", &repo) == AMISNAP_OK);
+    for (s = 0; s < 2; s++) {
+        amisnap_repo_writer rw;
+        amisnap_snap_meta snap;
+        amisnap_volume_meta vol;
+
+        amisnap_repo_writer_init(&rw, &repo, NULL);
+        memset(&snap, 0, sizeof(snap));
+        snap.created_days = 100 + (uint32_t)s;
+        TEST_CHECK(amisnap_repo_writer_snap(&rw, &snap) == AMISNAP_OK);
+        memset(&vol, 0, sizeof(vol));
+        vol.vol_root = (const uint8_t *)"Work:"; vol.vol_root_len = 5;
+        TEST_CHECK(amisnap_repo_writer_volume(&rw, &vol) == AMISNAP_OK);
+        for (i = s * 500; i < s * 500 + 1000; i++) {
+            amisnap_entry_meta e;
+            int n = snprintf(data, sizeof(data), "f%05d", i);
+
+            memset(&e, 0, sizeof(e));
+            e.path = (const uint8_t *)data; e.path_len = (size_t)n;
+            e.type = AMISNAP_ETYPE_FILE;
+            if (amisnap_repo_writer_file(&rw, &e, data, (size_t)n) != AMISNAP_OK) wrong++;
+        }
+        TEST_CHECK(amisnap_repo_writer_finish(&rw, ids[s]) == AMISNAP_OK);
+        amisnap_repo_writer_free(&rw);
+    }
+    delete_ids[0] = ids[0];
+    TEST_CHECK(amisnap_prune_execute(&repo, NULL, delete_ids, 1, &result) == AMISNAP_OK);
+    TEST_CHECK(result.objects_deleted == 500);
+    for (i = 0; i < MANY; i++) {
+        int n = snprintf(data, sizeof(data), "f%05d", i);
+
+        amisnap_blake2s256(data, (size_t)n, hash);
+        amisnap_repo_object_key(hash, key);
+        if (amisnap_backend_exists(&repo, key) != (i >= 500)) wrong++;
+    }
+    TEST_CHECK(wrong == 0);
+    TEST_CHECK(amisnap_verify_snapshot(&repo, NULL, 0, ids[1], 1, &vr) == AMISNAP_OK);
+    TEST_CHECK(vr.objects_checked == 1000 && vr.objects_missing == 0 && vr.objects_corrupt == 0);
+    amisnap_backend_close(&repo);
+    TEST_CHECK(system("rm -rf " REPODIR "-many") == 0);
+}
+
 static int count_snapshots_cb_n;
 static void count_snapshots_cb(void *user, const char *snapid)
 {
@@ -208,6 +306,8 @@ void run_prune_tests(void)
 
     short_name_tests();
     keep_last_tests();
+    protect_tests();
+    many_objects_tests();
 
     TEST_CHECK(system("rm -rf " REPODIR) == 0);
     TEST_CHECK(amisnap_backend_dir_open(REPODIR, &repo) == AMISNAP_OK);

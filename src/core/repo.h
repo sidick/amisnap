@@ -233,6 +233,7 @@ typedef struct {
                                 * per unique object -- see amisnap_verify_manifest's
                                 * own doc comment on why that's not a bug */
     size_t objects_missing;
+    size_t objects_unsupported; /* FULL mode only: packed in a way this version doesn't know */
     size_t objects_corrupt;   /* FULL mode only: content read but hash mismatched */
 } amisnap_verify_result;
 

@@ -33,6 +33,7 @@
                                           * restore destination if used as-is */
 #define AMISNAP_ERR_ABORTED         -11 /* the caller's own should_abort/break-signal check
                                           * requested an early, clean stop */
+#define AMISNAP_ERR_PROTECTED       -13 /* a snapshot to be deleted has a .keep marker */
 #define AMISNAP_ERR_LOCKED          -12 /* amisnap_repo_lock_acquire(): another SNAPSHOT or
                                           * PRUNE already holds the repository lock */
 

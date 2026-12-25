@@ -18,6 +18,7 @@
 #define TAG_ORDER 0x0024u
 
 #define TAG_VOL_ROOT    0x8030u
+#define TAG_VOL_EXCLUDE 0x0035u
 #define TAG_VOL_NAME    0x0031u
 #define TAG_VOL_DOSTYPE 0x0032u
 #define TAG_VOL_CREATED 0x0033u
@@ -126,6 +127,31 @@ static int encode_caps(amisnap_buf *body, uint16_t maxnamelen, uint16_t caps_fla
     return amisnap_buf_field(body, TAG_VOL_CAPS, capsbuf, sizeof(capsbuf));
 }
 
+/* One field per rule; a single empty one says there were none. */
+static int encode_exclude(amisnap_buf *body, const amisnap_exclude_list *ex)
+{
+    size_t i;
+    int rc;
+
+    if (!ex || ex->count == 0)
+        return amisnap_buf_field_string(body, TAG_VOL_EXCLUDE, (const uint8_t *)"", 0);
+    for (i = 0; i < ex->count; i++) {
+        const amisnap_exclude_pattern *p = &ex->patterns[i];
+        amisnap_buf rule;
+
+        amisnap_buf_init(&rule);
+        /* An interior '/' anchors it as well; without one it needs this. */
+        rc = p->anchored && !memchr(p->text, '/', p->len) ? amisnap_buf_bytes(&rule, "/", 1) : AMISNAP_OK;
+        if (rc == AMISNAP_OK) rc = amisnap_buf_bytes(&rule, p->text, p->len);
+        if (rc == AMISNAP_OK && p->dir_only) rc = amisnap_buf_bytes(&rule, "/", 1);
+        if (rc == AMISNAP_OK && rule.len > 0xFFFFu) rc = AMISNAP_ERR_TOO_LONG;
+        if (rc == AMISNAP_OK) rc = amisnap_buf_field_string(body, TAG_VOL_EXCLUDE, rule.data, rule.len);
+        amisnap_buf_free(&rule);
+        if (rc != AMISNAP_OK) return rc;
+    }
+    return AMISNAP_OK;
+}
+
 static int encode_volume_body(amisnap_buf *body, const amisnap_volume_meta *vol)
 {
     int rc;
@@ -150,6 +176,10 @@ static int encode_volume_body(amisnap_buf *body, const amisnap_volume_meta *vol)
         amisnap_put_be32(datebuf + 4, vol->created_mins);
         amisnap_put_be32(datebuf + 8, vol->created_ticks);
         rc = amisnap_buf_field(body, TAG_VOL_CREATED, datebuf, sizeof(datebuf));
+        if (rc != AMISNAP_OK) return rc;
+    }
+    if (vol->has_exclude) {
+        rc = encode_exclude(body, vol->exclude);
         if (rc != AMISNAP_OK) return rc;
     }
     if (vol->has_caps)
@@ -339,6 +369,16 @@ static int decode_volume(const uint8_t *value, size_t valuelen, amisnap_volume_m
             out->caps_flags = amisnap_get_be16(fval + 2);
             out->has_caps = 1;
             break;
+        case TAG_VOL_EXCLUDE: {
+            const uint8_t *rule;
+            size_t rule_len;
+
+            rc = amisnap_decode_string(fval, flen, &rule, &rule_len);
+            if (rc != AMISNAP_OK) return rc;
+            out->has_exclude = 1;
+            if (rule_len) out->exclude_count++;
+            break;
+        }
         default:
             if (tag & AMISNAP_TAG_CRITICAL) return AMISNAP_ERR_CRITICAL_TAG;
             break;

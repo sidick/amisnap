@@ -89,10 +89,14 @@ content objects) begins:
 magic    4 bytes   "ASNP"
 ftype    u8        1 = repository header, 2 = manifest
 version  u8        format version, = 1
-flags    u16       reserved, = 0; readers ignore unknown bits
+flags    u16       bit 0: encrypted (manifests only)
+                   bits 1-7: reserved, = 0; must be understood
+                   bits 8-15: reserved, = 0; may be ignored
 ```
 
-A reader MUST refuse a file whose `version` it does not implement.
+A reader MUST refuse a file whose `version` it does not implement, or
+with any bit set in the low byte of `flags` that it does not know. It
+ignores unknown bits in the high byte.
 
 ## Repository layout
 
@@ -103,9 +107,15 @@ separator at this layer and never appears in stored Amiga filenames):
 ```
 amisnap.repo                     repository header
 snapshots/<snapid>.mf            one manifest per snapshot
+snapshots/<snapid>.keep          optional: this snapshot is protected
 objects/<hh>/<hex64>             content objects, by BLAKE2s-256 hex
                                  (<hh> = first two hex chars, fan-out)
 ```
+
+While `snapshots/<snapid>.keep` exists, its snapshot MUST NOT be deleted.
+What the file contains has no meaning yet. The top-level names `packs/`,
+`catalog/` and `parity/` are reserved. Readers and prune MUST leave alone
+any name they don't recognise.
 
 `<snapid>` is 16 lower-case hex characters: the snapshot's creation
 `DateStamp` packed as `days:u32 . mins:u16 . ticks:u16`, so
@@ -130,8 +140,10 @@ Common header (`ftype`=1), then records:
 | 0x8013 | KDF         | present iff CIPHER != 0: `kdfid:u8` (1 = PBKDF2-HMAC-SHA256) `iters:u32` `salt: string` |
 | 0x8014 | WRAPPED_KEY | present iff CIPHER != 0: the 32-byte repository key encrypted with the KDF-derived key (layout per Encryption section) |
 | 0x8016 | OBJCOMP     | u8: 0 = raw objects, 1 = framed objects (see Content objects). Fixed at init; writers MUST always emit it, and readers treat an absent tag as 0 (headers written before OBJCOMP existed are raw by construction). Each object's frame names its own algorithm, so writers with different preferences can share a repository. |
-| 0x0017 | COMP_PREF   | u8, present iff OBJCOMP = 1: the frame algorithm (1 = LZ4, 2 = zlib) the user chose at init, recorded so a writer with no per-run override knows what to compress new objects with. Informational and non-critical: a *reader* never needs it (frames are self-describing), and a writer MAY override it per run without updating it. |
+| 0x0017 | COMP_PREF   | u8, present iff OBJCOMP = 1: the frame algorithm (1 = LZ4, 2 = zlib) the user chose at init, recorded so a writer with no per-run override knows what to compress new objects with. Informational and non-critical: a *reader* never needs it (frames are self-describing), and a writer MAY override it per run without updating it, and MUST use one it has if it lacks this one. |
 | 0x0015 | FORMAT_APP  | string, e.g. `"AmiSnap"`: stamped once at repository init, purely for self-identification — someone who finds a stray `amisnap.repo` with no other context and runs `strings` on it (magic `"ASNP"` plus this) learns what wrote it without needing a parser. Informational only; a reader MUST NOT branch on its value (that's what `ftype`/`version`/`CIPHER` are for) — it names the tool, not a contract. |
+
+Tags 0x8018 and 0x0019 are reserved, for packs of small files.
 
 A reader that does not implement the stated CIPHER MUST refuse the
 repository (critical tags make this automatic for future ciphers).
@@ -155,14 +167,16 @@ identity, independent of encryption and compression.
   CIPHER != 0) is:
 
   ```
-  alg      u8    0 = stored, 1 = LZ4 block format, 2 = zlib (RFC 1950)
+  alg      u8    0 = stored, 1 = LZ4 block format, 2 = zlib (RFC 1950),
+                 3 = zstd, one frame (RFC 8878); not implemented yet
   usize    u64   uncompressed content size in bytes
   payload        alg 0: the raw content bytes
-                 alg 1/2: the compressed stream
+                 otherwise: the compressed stream
   ```
 
   A reader MUST refuse an `alg` it does not implement — loudly, never
-  as a silent skip. `usize` makes every object self-contained for
+  as a silent skip, and not as damage: the object may be fine and the
+  reader too old. `usize` makes every object self-contained for
   buffer allocation and standalone decode (and is what LZ4 block
   decompression requires); it MUST equal the E_CONTENT ref size.
 - **Encrypted repository (CIPHER != 0):** see Encryption below.
@@ -232,6 +246,14 @@ volume (proposal, "Repository format"):
 | 0x0032 | VOL_DOSTYPE   | u32: e.g. 0x444F5303 "DOS\3", 0x444F5307 "DOS\7", "PFS\3", "SFS\0" |
 | 0x0033 | VOL_CREATED   | DateStamp: volume creation date |
 | 0x0034 | VOL_CAPS      | probed capabilities, not inferred from DosType: `maxnamelen:u16` `flags:u16` (bit 0: owner support observed, bit 1: FileNote support observed; rest reserved 0) |
+| 0x0035 | VOL_EXCLUDE   | string, repeatable: one exclude rule, in the order they apply. A single empty string: there were none. Absent: not known, so a reader can't tell a path left out from one that didn't exist |
+
+An exclude rule is a path pattern, matched without regard to ASCII case.
+`*` stands for any run of characters and `?` for one, neither matching
+`/`. A final `/` limits it to directories. With a `/` elsewhere it must
+match the whole path from VOL_ROOT, and a leading `/` only serves to say
+that; otherwise it matches a name at any depth. What is under an excluded
+directory is excluded too.
 
 ### REC_VOLEND (tag 0x0006) — optional, after a volume's last entry
 
@@ -251,7 +273,7 @@ twice. Not an entry: END_COUNT leaves it out.
 | 0x0045 | E_OWNER    | `uid:u16` `gid:u16` (ExAll ED_OWNER — what muFS exposes); absent = filesystem had none. **Numeric IDs verbatim**: the muFS passwd database (name↔ID mapping) is deliberately not stored — restoring onto a system whose user database assigns the IDs differently applies the numbers as-is, an honest documented limit, and restore reports owner application skipped where the target has no owner support at all. |
 | 0x8046 | E_SIZE     | u64: file byte size. Required for E_TYPE 1; absent otherwise. (u64, not u32: the format outlives 4GB even if OS 3.x sources can't produce it) |
 | 0x8047 | E_CONTENT  | repeatable, ordered: one per content ref, `hash:32 bytes` `size:u64`. Concatenation of refs in record order reconstructs the file; ref sizes MUST sum to E_SIZE. One ref = whole file; several = fixed-size chunks. Required for E_TYPE 1 with E_SIZE > 0. |
-| 0x8048 | E_LINK     | string, required for E_TYPE 3/4: link target. Softlink: target path verbatim as stored by the filesystem. Hardlink: the E_PATH of the entry (same volume section, earlier in the manifest) this links to. |
+| 0x8048 | E_LINK     | string, required for E_TYPE 3/4: link target. Softlink: target path verbatim as stored by the filesystem. Hardlink: the E_PATH of the entry (same volume section) this links to, which may come later: make links after all other entries. |
 | 0x0049 | E_XHASH    | u32: xxHash32(content, seed 0) — advisory accelerator for the paranoid-verify and dedup fast paths; readers never trust it for integrity |
 
 ### REC_END (tag 0x8005, critical) — exactly one, final record
@@ -292,6 +314,8 @@ readers treat it like any other.
 
 ## Prune (normative for writers)
 
+0. If a target snapshot is protected (`.keep`), refuse, deleting nothing.
+   A retention rule passes over protected snapshots without counting them.
 1. Delete the target snapshot's manifest. The snapshot ceases to exist
    atomically.
 2. Mark: read every remaining manifest, collect referenced hashes.
@@ -392,10 +416,6 @@ ChaCha20(`K_wrap_enc`, nonce_wrap, counter=0, `K`) and mac = first 16
 bytes of `keyed-BLAKE2s-256(key=K_wrap_mac, message=nonce_wrap ‖
 ciphertext)`.
 
-Until `src/core/repo.c` actually writes `CIPHER != 0`, it MUST stay 0
-and readers refuse any other value (already true — see REC_REPO
-above).
-
 ## What a reader needs for disaster recovery
 
 By design, a from-scratch reader (the Python reference reader, or a
@@ -405,6 +425,6 @@ END_HASH, then for each entry concatenate its E_CONTENT objects
 (decoding frames where OBJCOMP is 1, verifying each object's
 uncompressed bytes against its name) and apply metadata as far as the
 target system allows, reporting what it couldn't apply. No index, no
-AmiSnap binaries, no Amiga required. Both frame algorithms are in the
+AmiSnap binaries, no Amiga required. Frame algorithms 1 and 2 are in the
 Python standard ecosystem: `lz4.block.decompress(payload,
 uncompressed_size=usize)` and `zlib.decompress(payload)`.

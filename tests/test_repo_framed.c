@@ -168,6 +168,30 @@ static void plain_framed(void)
             fclose(f);
         }
     }
+    /* --- A frame from a later version: too new, not damaged. --- */
+    {
+        amisnap_verify_result vresult;
+        amisnap_restore_result rresult;
+        amisnap_backend dest;
+        amisnap_buf frame;
+
+        amisnap_blake2s256(runs, sizeof runs, hash);
+        object_key_for(hash, objkey);
+        TEST_CHECK(amisnap_backend_get(&be, objkey, &frame) == AMISNAP_OK);
+        frame.data[0] = 3;
+        TEST_CHECK(amisnap_backend_put(&be, objkey, frame.data, frame.len) == AMISNAP_OK);
+        TEST_CHECK(amisnap_verify_snapshot(&be, NULL, AMISNAP_OBJCOMP_FRAMED, snapid, 1, &vresult)
+                   == AMISNAP_OK);
+        TEST_CHECK(vresult.objects_unsupported == 1 && vresult.objects_corrupt == 0);
+        TEST_CHECK(amisnap_backend_dir_open(DESTDIR, &dest) == AMISNAP_OK);
+        TEST_CHECK(amisnap_restore_snapshot(&be, &dest, NULL, AMISNAP_OBJCOMP_FRAMED, snapid, NULL,
+                                            &rresult) == AMISNAP_ERR_CRITICAL_TAG);
+        TEST_CHECK(rresult.files_written == 0);
+        amisnap_backend_close(&dest);
+        frame.data[0] = AMISNAP_COMP_LZ4;
+        TEST_CHECK(amisnap_backend_put(&be, objkey, frame.data, frame.len) == AMISNAP_OK);
+        amisnap_buf_free(&frame);
+    }
     amisnap_buf_free(&mf);
 
     /* --- Dedup across writers with a different preference: a second

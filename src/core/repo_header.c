@@ -129,6 +129,7 @@ int amisnap_repo_header_decode(const uint8_t *data, size_t len, amisnap_repo_hea
 
     rc = amisnap_read_header(data, len, AMISNAP_FTYPE_REPO, &hdr_flags, &body_start);
     if (rc != AMISNAP_OK) return rc;
+    if (hdr_flags & 1u) return AMISNAP_ERR_MALFORMED; /* this file is never encrypted */
 
     amisnap_cursor_init(&c, data + body_start, len - body_start);
 

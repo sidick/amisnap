@@ -228,6 +228,34 @@ if [ ! -f "$ENC_DEST/Docs/notes.txt" ] || ! grep -q "^notes\$" "$ENC_DEST/Docs/n
     fail=1
 fi
 
+# Exclude rules come back as given ('#?' is stored as its synonym '*'), and a
+# header flag in the low byte is refused, one in the high byte ignored.
+if ! python3 - "$ROOT" "$ENC_REPO" "$REPO" <<'PY'
+import importlib.util, os, sys
+root, enc, plain = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("reader", os.path.join(root, "tools/amisnap_reader.py"))
+rd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rd)
+d = os.path.join(plain, "snapshots")
+name = sorted(n for n in os.listdir(d) if n.endswith(".mf"))[0]
+mf = rd.parse_manifest(open(os.path.join(d, name), "rb").read())
+assert mf.volumes[0][0]["exclude"] == [b"*.info", b"T/", b"/Trash", b"Work/old/"], mf.volumes[0][0]
+head = bytearray(open(os.path.join(enc, "amisnap.repo"), "rb").read())
+head[6] = 0x80
+rd.parse_header(bytes(head), rd.FTYPE_REPO)
+head[7] = 0x02
+try:
+    rd.parse_header(bytes(head), rd.FTYPE_REPO)
+except rd.FormatError:
+    pass
+else:
+    sys.exit("unknown low flag accepted")
+PY
+then
+    echo "FAIL: exclude rules or header flags"
+    fail=1
+fi
+
 # OFS/FFS cut object names at 30 characters; a repository copied off such a
 # disk must still be readable.
 SHORT_REPO="$ROOT/build/cross-check-repo-short"

@@ -109,6 +109,7 @@ ORDER_TREE = 1
 
 # REC_VOLUME fields
 TAG_VOL_ROOT = 0x8030
+TAG_VOL_EXCLUDE = 0x0035
 TAG_VOL_NAME = 0x0031
 TAG_VOL_DOSTYPE = 0x0032
 TAG_VOL_CREATED = 0x0033
@@ -156,6 +157,10 @@ WRAPPED_KEY_SIZE = NONCE_SIZE + REPO_KEY_SIZE + MAC_SIZE
 
 class FormatError(Exception):
     """A repository/manifest byte sequence that doesn't match format.md."""
+
+
+class UnsupportedError(FormatError):
+    """Something this reader is too old for: no sign of damage."""
 
 
 # --------------------------------------------------------------------------
@@ -268,6 +273,8 @@ def parse_header(buf, expect_ftype):
     if version != FORMAT_VERSION:
         raise FormatError("unsupported format version %d (this reader implements %d)"
                            % (version, FORMAT_VERSION))
+    if flags & 0xFE:
+        raise FormatError("header flags %#06x: made by a newer AmiSnap" % flags)
     return flags, 8
 
 
@@ -404,7 +411,7 @@ def unwrap_key(k_wrap, wrapped):
 
 def parse_repo_header(buf):
     flags, body_start = parse_header(buf, FTYPE_REPO)
-    if flags != 0:
+    if flags & 1:
         raise FormatError("amisnap.repo: reserved header flags must be 0")
 
     records = list(iter_tlv(buf, body_start))
@@ -504,7 +511,8 @@ def decode_vol_caps(v):
 
 def decode_volume(value):
     fields = parse_fields(value)
-    known = {TAG_VOL_ROOT, TAG_VOL_NAME, TAG_VOL_DOSTYPE, TAG_VOL_CREATED, TAG_VOL_CAPS}
+    known = {TAG_VOL_ROOT, TAG_VOL_NAME, TAG_VOL_DOSTYPE, TAG_VOL_CREATED, TAG_VOL_CAPS,
+             TAG_VOL_EXCLUDE}
     require_no_unknown_critical(fields, known, "REC_VOLUME")
     out = {}
     for tag, v in fields:
@@ -518,6 +526,9 @@ def decode_volume(value):
             out["created"] = decode_datestamp(v)
         elif tag == TAG_VOL_CAPS:
             out.update(decode_vol_caps(v))
+    rules = [decode_string(v) for tag, v in fields if tag == TAG_VOL_EXCLUDE]
+    if rules:  # absent: not known whether there were any
+        out["exclude"] = [r for r in rules if r]
     if "vol_root" not in out:
         raise FormatError("REC_VOLUME missing required VOL_ROOT field")
     return out
@@ -618,7 +629,7 @@ def parse_manifest(buf):
     and hands back an equivalent flags=0 buffer -- this function itself
     never sees CIPHER involved, same split C's manifest.c/repo.c keep."""
     flags, body_start = parse_header(buf, FTYPE_MANIFEST)
-    if flags != 0:
+    if flags & 1:
         raise FormatError("manifest: flags must be 0 here -- callers decrypt via "
                            "open_manifest() before calling parse_manifest()")
 
@@ -739,8 +750,6 @@ def open_manifest(repo_dir, snapid, subkeys):
         raw = f.read()
 
     flags, body_start = parse_header(raw, FTYPE_MANIFEST)
-    if flags & ~1:
-        raise FormatError("manifest: reserved header flags must be 0 (got %d)" % flags)
     if not (flags & 1):
         return raw
 
@@ -906,8 +915,8 @@ def decode_object_frame(data, expected_usize, key):
             raise FormatError("%s: zlib payload decoded to %d bytes, frame declared %d"
                               % (key, len(out), usize))
         return out
-    raise FormatError("%s: frame names compression alg %d -- this reader only "
-                      "implements 0 (stored), 1 (LZ4 block), 2 (zlib)" % (key, alg))
+    raise UnsupportedError("%s: frame names compression alg %d -- this reader only "
+                      "implements 0 (stored), 1 (LZ4 block), 2 (zlib); 3 is zstd" % (key, alg))
 
 
 def read_object(repo_dir, hash32, expected_size, subkeys=None, objcomp=OBJCOMP_RAW):
@@ -994,7 +1003,7 @@ def cmd_verify(args):
     snapid = resolve_snapid(args.repo, args.snapid)
     mf = load_manifest(args.repo, snapid, subkeys)
 
-    checked = missing = corrupt = 0
+    checked = missing = corrupt = unsupported = 0
     for entry in mf.all_entries():
         for ref in entry["content"]:
             checked += 1
@@ -1008,6 +1017,9 @@ def cmd_verify(args):
                 try:
                     read_object(args.repo, ref["hash"], ref["size"], subkeys,
                                 header["objcomp"])
+                except UnsupportedError as e:
+                    unsupported += 1
+                    print("UNSUPPORTED: %s" % e)
                 except FormatError as e:
                     corrupt += 1
                     print("CORRUPT: %s: %s" % (key, e))
@@ -1018,7 +1030,9 @@ def cmd_verify(args):
     mode = "FULL" if args.full else "structural"
     print("Verify %s (%s): %d objects checked, %d missing, %d corrupt"
           % (snapid, mode, checked, missing, corrupt))
-    return 1 if (missing or corrupt) else 0
+    if unsupported:
+        print("%d objects need a newer reader" % unsupported)
+    return 1 if (missing or corrupt or unsupported) else 0
 
 
 def describe_metadata(entry):

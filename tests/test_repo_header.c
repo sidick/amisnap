@@ -13,6 +13,7 @@ static void fill_repo_id(uint8_t id[AMISNAP_REPO_ID_SIZE])
 
 void run_repo_header_tests(void)
 {
+    int i;
     /* --- CIPHER 0: round-trip, no key material. --- */
     {
         amisnap_repo_header hdr, decoded;
@@ -37,6 +38,15 @@ void run_repo_header_tests(void)
                    memcmp(decoded.format_app, "AmiSnap", 7) == 0);
         TEST_CHECK(decoded.salt == NULL && decoded.wrapped_key == NULL);
         TEST_CHECK(decoded.objcomp == AMISNAP_OBJCOMP_RAW);
+
+        /* Header flags: unknown high bits are ignored, low ones refused, and
+         * this file has no use for bit 0 (encrypted) either. */
+        out.data[6] = 0x80;
+        TEST_CHECK(amisnap_repo_header_decode(out.data, out.len, &decoded) == AMISNAP_OK);
+        for (i = 0; i < 8; i++) {
+            out.data[7] = (uint8_t)(1u << i);
+            TEST_CHECK(amisnap_repo_header_decode(out.data, out.len, &decoded) == AMISNAP_ERR_MALFORMED);
+        }
 
         amisnap_buf_free(&out);
     }

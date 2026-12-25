@@ -51,10 +51,10 @@ Words like MUST are used as in `format.md`. "Measured" means I ran it;
 | D5 | Fix manifest nonce, add END_SNAPID, give manifests, packs and catalog their own subkeys | **Done** for manifests, with a different nonce rule: see 4.3. |
 | D6 | Bump the format version? | **Decided:** no, stay at 1 (still DRAFT). Plain test repositories stay readable. Encrypted ones must be re-created: their manifests fail the new check, and they carry the nonce fault. |
 | D7 | Unsorted base manifest in SNAPSHOT | **Done:** treat as "no base": read everything once, dedup keeps it cheap. Then delete the in-memory index. #34 asked for an index fallback instead; that keeps the 8MB path alive for no released user. |
-| D8 | `.keep` marker honoured by 1.0 PRUNE, even if PROTECT comes later | Yes. |
-| D9 | Record exclude rules in REC_VOLUME from 1.0 | Yes. |
+| D8 | `.keep` marker honoured by 1.0 PRUNE, even if PROTECT comes later | **Done.** |
+| D9 | Record exclude rules in REC_VOLUME from 1.0 | **Done.** One empty rule says there were none. |
 | D10 | Allow volume capabilities in a trailing record, so SNAPSHOT walks the tree once | **Done** (REC_VOLEND). The caps pre-pass is a full second walk today. |
-| D11 | Common header `flags`: low byte must be understood, high byte may be ignored | Yes. Today's "ignore unknown bits" is already untrue for bit 0. |
+| D11 | Common header `flags`: low byte must be understood, high byte may be ignored | **Done.** The earlier "ignore unknown bits" was already untrue for bit 0. |
 | D12 | Pack parameters, if built | As in 4.4: files of 16KiB or less, packs of at most 256KiB and 1,024 files, fewer than 4 files left over stored as plain objects. |
 | D13 | Shared dictionary | Reject. |
 
@@ -488,10 +488,10 @@ Deliberately left for later:
   non-critical tags whenever wanted.
 - **Ranged reads**, for rebuilding from pack lists only: backend API.
 
-Not format, but found on the way, by reading `prune.c`: the mark set
-costs 65 bytes for every ref of every remaining manifest, duplicates
-included (30 snapshots of 10,000 files would be about 19MB). It needs the same treatment
-as the index.
+Not format, but found on the way: `prune.c`'s mark set cost 65 bytes for
+every ref of every remaining manifest (30 snapshots of 10,000 files: about
+19MB). **Fixed:** 16 bytes a slot, one slot per distinct object, 256KB for
+that case if most files are the same in all of them.
 
 ## 9. Does packing earn its complexity?
 
@@ -638,7 +638,7 @@ are unknown.
 Each stage ends with `make test-host` passing and `format.md`, the C
 code and the Python reader changed together.
 
-1. **Small fixes.** Manifest subkeys, nonce and END_SNAPID (done).
+1. **Small fixes (done).** Manifest subkeys, nonce and END_SNAPID (done).
    Flags rule. E_LINK wording. `.keep` honoured by PRUNE; unknown names left alone,
    tested. VOL_EXCLUDE written and shown by LIST. `alg` 3 defined;
    until zstd.library support exists the C side refuses it by name.

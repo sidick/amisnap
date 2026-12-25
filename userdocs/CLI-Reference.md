@@ -137,8 +137,8 @@ protection mask never blocks the restore itself.
 AmiSnap ACTION=LIST REPO=<path>
 ```
 
-Prints every snapshot in the repository: id, dir/file counts, and
-comment.
+Prints every snapshot in the repository: id, number of entries, source,
+number of exclude rules if it was made with any, and comment.
 
 ## VERIFY
 
@@ -176,6 +176,12 @@ being deleted.
 
 Calendar-bucketed retention (daily/weekly/monthly, beyond plain
 "keep the last N") is not implemented yet.
+
+**Protecting a snapshot:** put a file named after it, ending in `.keep`,
+next to it in the repository, for example
+`Echo >Repo:snapshots/000045e2041b07f0.keep ""`. `PRUNE SNAPID=` then
+refuses to delete it, and `KEEP_LAST=` passes over it without counting it.
+Delete the file to unprotect it.
 
 ## APPLYUAEM
 

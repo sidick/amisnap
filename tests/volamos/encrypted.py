@@ -130,6 +130,27 @@ def main():
         failed.append("tmp")
         print("FAIL: left in tmp/: %r" % os.listdir(os.path.join(plain, "tmp")))
 
+    # Exclude rules are recorded, shown and applied; a .keep file protects.
+    with open(os.path.join(plain, "rules"), "w") as f:
+        f.write("# none of this\n#?deeper.txt\n/nothing/\n")
+    check("plain SNAPSHOT, EXCLUDE", argv + ["EXCLUDE=Repo:rules"], 0, "and 1 files excluded")
+    check("LIST", argv[:-3] + ["ACTION=LIST", "REPO=Repo:"], 5,  # warns: one is damaged
+          r"manifest invalid(?s:.*)entries  Src:\s(?s:.*)entries  Src:  \(2 exclude rules\)")
+    newest = sorted(n for n in os.listdir(os.path.join(plain, "snapshots")))[-1][:16]
+    mf = amisnap_reader.load_manifest(plain, newest, None)
+    if mf.volumes[0][0].get("exclude") != [b"*deeper.txt", b"/nothing/"]:
+        failed.append("exclude")
+        print("FAIL: volume record %r" % mf.volumes[0][0])
+    with open(os.path.join(plain, "snapshots", newest + ".keep"), "w"):
+        pass
+    prune = argv[:-3] + ["ACTION=PRUNE", "REPO=Repo:"]
+    check("PRUNE a protected snapshot", prune + ["SNAPID=" + newest], 20, "is protected")
+    check("PRUNE KEEP_LAST=0 around it", prune + ["KEEP_LAST=0"], 0, r": \d+ snapshots")
+    left = sorted(os.listdir(os.path.join(plain, "snapshots")))
+    if left != [newest + ".keep", newest + ".mf"]:
+        failed.append("keep")
+        print("FAIL: snapshots/ holds %r" % left)
+
     for name, data in FILES.items():
         try:
             with open(os.path.join(dest, name), "rb") as f:

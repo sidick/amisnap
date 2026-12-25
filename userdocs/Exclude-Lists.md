@@ -51,6 +51,9 @@ log?.txt
   "matched when it shouldn't have" (backs the file up anyway, no data
   lost), not the reverse.
 
+The rules are recorded in the snapshot, and `LIST` shows how many there
+were.
+
 ## Example
 
 Given a source tree:

@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "blake2s.h"
+#include "exclude.h"
 #include "meta.h"
 #include "tlv.h"
 
@@ -61,6 +62,11 @@ typedef struct {
     int has_caps;
     uint16_t maxnamelen;
     uint16_t caps_flags;
+
+    /* VOL_EXCLUDE. 0 = not recorded, which is not the same as no rules. */
+    int has_exclude;
+    const amisnap_exclude_list *exclude; /* writing: NULL = no rules */
+    size_t exclude_count;                /* reading: how many */
 } amisnap_volume_meta;
 
 /* --- Writer --- */

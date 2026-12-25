@@ -550,6 +550,10 @@ static int verify_on_entry(void *user, const amisnap_entry_meta *entry)
                 vc->result->objects_missing++;
                 continue;
             }
+            if (rc == AMISNAP_ERR_CRITICAL_TAG) { /* nothing says it is damaged */
+                vc->result->objects_unsupported++;
+                continue;
+            }
             if (rc != AMISNAP_OK) {
                 /* Treat any other error (backend I/O, size mismatch,
                  * hash/MAC mismatch) the same as corrupt -- verify's

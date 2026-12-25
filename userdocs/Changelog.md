@@ -54,6 +54,12 @@ will follow the project's usual `VERSION.REVISION` scheme
 - **Safer WebDAV uploads**: a file gets its real name on the server only
   once all of it has arrived, so a dropped connection can't leave a
   broken one behind. It also takes fewer requests than before.
+- **Protected snapshots**: `PRUNE` never deletes a snapshot that has a
+  `.keep` file. See [PRUNE](CLI-Reference.md#prune).
+- Snapshots record the exclude rules they were made with. `LIST` shows how
+  many, and the source.
+- `PRUNE` needs far less memory: 16-43 bytes for each different file
+  stored, however many snapshots use it.
 - **Movable repositories**: a repository copied from an OFS or FFS disk,
   which shortens the names of its files, now works in its new place.
 - **Safer pruning**: `KEEP_LAST=<n>` counts each `SOURCE=` separately.

@@ -15,8 +15,8 @@
 # so this measures the scan, the merge with that manifest and writing the
 # new one, not reading or hashing files.
 #
-# Last comes a RESTORE of all of it, untimed: with the machine's 2MB of
-# fast RAM it is the memory gate for that side.
+# Last come a RESTORE of all of it and a PRUNE, untimed: with the machine's 2MB of
+# fast RAM it is the memory gate for those too.
 #
 # Prereqs: same as run.sh (copperline + a staged Kickstart ROM), plus
 # the bulkstage/timeit fixtures (`make copperline-fixtures`).
@@ -91,6 +91,7 @@ check_log timeit.log "^timeit: elapsed_ticks="
 check_log snapshot2.log "^Snapshot "
 check_log list.log " entries"
 check_log restore.log "^Restored .* 10000 files"
+check_log prune.log "^Prune .* 1 snapshots, 0 objects"
 if diff -r "$HERE/source-perf" "$HERE/repo-perf/restored" >"$OUT"; then
     echo "ok: restored files are identical"
 else

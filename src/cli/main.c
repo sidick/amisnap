@@ -1214,6 +1214,8 @@ static int snapshot_attempt(snapshot_ctx *ctx, amisnap_backend *be, const repo_k
     vol.vol_root_len = strlen(ctx->source_root);
     vol.has_dostype = 1;
     vol.dostype = dostype;
+    vol.has_exclude = 1;
+    vol.exclude = ctx->exclude;
 
     amisnap_repo_writer_init(&rw, be, rk->have ? &rk->sk : NULL);
     if (alg >= 0)
@@ -1359,6 +1361,11 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
 
     if (rk.objcomp == AMISNAP_OBJCOMP_FRAMED) {
         alg = compress_arg ? parse_compress_arg(compress_arg, 1) : (int)rk.comp_pref;
+        if (!compress_arg && alg > (int)AMISNAP_COMP_ZLIB) {
+            /* Frames name their own algorithm, so mixing is safe. */
+            amilog("This version doesn't have the repository's own compression -- using LZ4\n");
+            alg = AMISNAP_COMP_LZ4;
+        }
         if (alg < 0) {
             amilog_err("AmiSnap: COMPRESS=\"%s\" -- expected LZ4, DEFLATE, or NONE\n", compress_arg);
             amisnap_repo_lock_release(&be);
@@ -1423,7 +1430,20 @@ typedef struct {
     int seen;
     char comment[160]; /* a copy: the record is gone once the next is read */
     size_t entry_count;
+    char source[108];
+    size_t exclude_count;
 } list_summary_ctx;
+
+static int list_on_volume(void *user, const amisnap_volume_meta *vol)
+{
+    list_summary_ctx *ctx = (list_summary_ctx *)user;
+
+    if (!ctx->source[0])
+        snprintf(ctx->source, sizeof(ctx->source), "%.*s", (int)vol->vol_root_len,
+                 (const char *)vol->vol_root);
+    ctx->exclude_count += vol->exclude_count;
+    return 0;
+}
 
 static int list_on_snap(void *user, const amisnap_snap_meta *snap)
 {
@@ -1487,6 +1507,7 @@ static LONG cmd_list(const char *repo)
         memset(&v, 0, sizeof(v));
         v.user = &ctx;
         v.on_snap = list_on_snap;
+        v.on_volume = list_on_volume;
         v.on_entry = list_on_entry;
         rc = amisnap_repo_manifest_visit(&be, rk.have ? &rk.sk : NULL, list.ids[i], &v);
 
@@ -1496,7 +1517,9 @@ static LONG cmd_list(const char *repo)
             continue;
         }
 
-        amilog("%s  %lu entries", list.ids[i], (unsigned long)ctx.entry_count);
+        amilog("%s  %lu entries  %s", list.ids[i], (unsigned long)ctx.entry_count, ctx.source);
+        if (ctx.exclude_count)
+            amilog("  (%lu exclude rules)", (unsigned long)ctx.exclude_count);
         if (ctx.comment[0])
             amilog("  \"%s\"", ctx.comment);
         amilog("\n");
@@ -1558,7 +1581,11 @@ static LONG cmd_verify(const char *repo, const char *snapid_arg, int full)
            (unsigned long)result.objects_checked, (unsigned long)result.objects_missing,
            (unsigned long)result.objects_corrupt);
 
-    if (result.objects_missing > 0 || result.objects_corrupt > 0)
+    if (result.objects_unsupported > 0)
+        amilog("%lu objects use a compression this version doesn't have: a newer AmiSnap is needed\n",
+               (unsigned long)result.objects_unsupported);
+
+    if (result.objects_missing > 0 || result.objects_corrupt > 0 || result.objects_unsupported > 0)
         return RETURN_WARN;
     return RETURN_OK;
 }
@@ -1675,6 +1702,11 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
 
     amisnap_repo_lock_release(&be);
     amisnap_backend_close(&be);
+    if (rc == AMISNAP_ERR_PROTECTED) {
+        amilog_err("AmiSnap: snapshot is protected (it has a .keep file in snapshots/) -- "
+                   "nothing was deleted\n");
+        return RETURN_FAIL;
+    }
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: prune of \"%s\" aborted (error %d) -- %lu snapshots, %lu objects, "
                         "%lu tmp entries removed before the failure\n",
@@ -1781,6 +1813,9 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     amisnap_backend_close(&repo_be);
     amisnap_backend_close(&dest_be);
 
+    if (rc == AMISNAP_ERR_CRITICAL_TAG)
+        amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
+                   "is needed\n", snapid);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: restore of %s aborted (error %d) -- %lu dirs, %lu files "
                         "written before the failure\n",
