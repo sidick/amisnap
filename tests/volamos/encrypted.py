@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Drives the real m68k AmiSnap under volamos through an encrypted
+repository, typing the passphrase at its prompts through a pseudo-terminal,
+then restores the result with tools/amisnap_reader.py.
+
+RESTORE by AmiSnap itself is left out until volamos has SetOwner().
+
+Usage: encrypted.py <AmiSnap binary> <work directory, wiped>
+"""
+import os
+import pty
+import re
+import select
+import shutil
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+READER = os.path.join(ROOT, "tools", "amisnap_reader.py")
+
+FILES = {
+    "root.txt": b"root file\n",
+    "Sub/nested.txt": b"nested\n",
+    "Sub/Deep/deeper.txt": b"deeper\n",
+    "Sub/empty": b"",
+    "Sub.info": b"icon\n",       # sorts between Sub and Sub/... in plain byte order
+    "Sub-2/other.txt": b"other\n",
+    "Zed": b"zed\n",
+}
+
+
+def run(argv, passphrase, limit=120):
+    """Runs argv, answering every passphrase prompt. Returns (rc, output)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(argv[0], argv)
+    out, answered, start = b"", 0, time.time()
+    while True:
+        if time.time() - start > limit:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            sys.exit("FAIL: timed out: %s\n%s" % (" ".join(argv), out.decode("latin-1")))
+        if not select.select([fd], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(fd, 4096)
+        except OSError:  # Linux: the child has closed its end
+            break
+        if not data:
+            break
+        out += data
+        while answered < out.lower().count(b"passphrase: "):
+            time.sleep(0.2)  # let it turn echo off first
+            os.write(fd, passphrase + b"\n")
+            answered += 1
+    os.close(fd)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out.decode("latin-1")
+
+
+def main():
+    binary, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+    src, repo, dest = (os.path.join(work, d) for d in ("src", "repo", "dest"))
+    good, failed = b"correct horse battery", []
+
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(repo)
+    for name, data in FILES.items():
+        path = os.path.join(src, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def check(what, argv, want_rc, pattern, passphrase=good):
+        rc, out = run(argv, passphrase)
+        ok = rc == want_rc and re.search(pattern, out)
+        print("%s: %s" % ("ok" if ok else "FAIL", what))
+        if not ok:
+            failed.append(what)
+            print("  rc=%d, wanted %d and /%s/\n%s" % (rc, want_rc, pattern, out))
+
+    def amisnap(*args):
+        return ["volamos", "--cpu", "68020", "-V", "Src:" + src, "-V", "Repo:" + repo,
+                binary, "REPO=Repo:"] + list(args)
+
+    check("INIT", amisnap("ACTION=INIT", "PASSPHRASE"), 0, "initialized encrypted repository")
+    check("first SNAPSHOT", amisnap("ACTION=SNAPSHOT", "SOURCE=Src:"), 0,
+          r"4 dirs, 7 files \(0 unchanged, 0 failed\)")
+    check("second SNAPSHOT", amisnap("ACTION=SNAPSHOT", "SOURCE=Src:"), 0,
+          r"4 dirs, 7 files \(7 unchanged, 0 failed\)")
+    check("wrong passphrase", amisnap("ACTION=LIST"), 20, "cannot unlock", b"wrong")
+    check("PRUNE", amisnap("ACTION=PRUNE", "KEEP_LAST=1"), 0, "1 snapshots, 0 objects")
+    check("VERIFY FULL", amisnap("ACTION=VERIFY", "FULL"), 0,
+          "6 objects checked, 0 missing, 0 corrupt")
+    check("reader restore", [sys.executable, READER, "restore", repo, dest], 0, "")
+
+    for name, data in FILES.items():
+        try:
+            with open(os.path.join(dest, name), "rb") as f:
+                same = f.read() == data
+        except OSError:
+            same = False
+        if not same:
+            failed.append(name)
+            print("FAIL: %s was not restored" % name)
+
+    for folder, _, names in os.walk(repo):
+        for name in names:
+            with open(os.path.join(folder, name), "rb") as f:
+                if b"nested" in f.read():
+                    failed.append(name)
+                    print("FAIL: %s holds plain text" % name)
+
+    print("FAIL" if failed else "PASS")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

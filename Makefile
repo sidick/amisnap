@@ -83,7 +83,7 @@ AMIGA_GCC_IMAGE ?= ghcr.io/sidick/amiga-dev:2
 # for real in sibling AmiAuth's release rehearsal).
 DOCKER_USER     := --user "$(shell id -u):$(shell id -g)"
 
-.PHONY: all test m68k m68k-docker clean build test-host stackswap-volamos-test cross-check \
+.PHONY: all test m68k m68k-docker clean build test-host stackswap-volamos-test encrypted-volamos-test cross-check \
 	copperline-fixtures test-target lint dist version guide
 
 all: test
@@ -94,7 +94,7 @@ all: test
 # own build steps rather than assuming a prior job ran.
 build: m68k
 
-test-host: test stackswap-volamos-test cross-check webdav-check s3-check
+test-host: test stackswap-volamos-test encrypted-volamos-test cross-check webdav-check s3-check
 
 # --- stackswap-volamos-test: Phase 1 item 7's regression test -------------
 # Confirms amisnap_stackswap_run() genuinely swaps to a new stack -- see
@@ -115,6 +115,11 @@ $(STACKSWAP_TEST_BIN): $(STACKSWAP_TEST_SRC) src/amiga/stackswap.c src/amiga/sta
 
 stackswap-volamos-test: $(STACKSWAP_TEST_BIN)
 	volamos --cpu 68020 $(STACKSWAP_TEST_BIN)
+
+# --- encrypted-volamos-test: the shipped binary against an encrypted repo --
+# No Copperline script covers encryption: they can't type a passphrase.
+encrypted-volamos-test: m68k
+	python3 tests/volamos/encrypted.py $(BUILD)/AmiSnap $(BUILD)/encrypted-test
 
 # --- cross-check: Phase 2's CI cross-implementation check -----------------
 # docs/format.md's own opening line: "the C implementation and the host-
