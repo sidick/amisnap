@@ -21,8 +21,7 @@ typedef struct {
     uint8_t objcomp;
     const amisnap_restore_options *opts;
     amisnap_restore_result *result;
-    open_dir *dirs;  /* innermost first */
-    open_dir *stage; /* see close_dirs() */
+    open_dir *dirs; /* innermost first */
 } restore_ctx;
 
 static int path_in_subtree(const uint8_t *path, size_t path_len,
@@ -47,6 +46,7 @@ static int path_in_subtree(const uint8_t *path, size_t path_len,
  * repository keys are far shorter in every real case (see that
  * section's own reasoning) -- a path this module can't fit is
  * reported via AMISNAP_ERR_TOO_LONG rather than silently truncated. */
+#define AMISNAP_RESTORE_STAGING "amisnap-restore.tmp"
 #define RESTORE_PATH_BUF_LEN 2048
 
 static int path_to_key(const uint8_t *path, size_t path_len, char out[RESTORE_PATH_BUF_LEN])
@@ -187,34 +187,16 @@ static int open_dir_push(restore_ctx *rc, const amisnap_entry_meta *entry)
  * something in a directory changes its datestamp, and so does setting the
  * metadata of something in it. Entries are depth-first, so the first one
  * outside a directory says that nothing more will happen in it.
- *
- * With one exception: backend_dir.c stages every file in "tmp" at the
- * destination, so a directory of that name waits for the last file. */
+ */
 static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
 {
     while (rc->dirs) {
         open_dir *d = rc->dirs;
-        const amisnap_entry_meta *e = &d->entry;
 
-        if (path && path_in_subtree(path, path_len, e->path, e->path_len)) return;
-        if (!path && rc->stage && e->path_len == 0) { /* before the root, its parent */
-            apply_metadata(rc, &rc->stage->entry);
-            free(rc->stage);
-            rc->stage = NULL;
-        }
+        if (path && path_in_subtree(path, path_len, d->entry.path, d->entry.path_len)) return;
+        apply_metadata(rc, &d->entry);
         rc->dirs = d->parent;
-        if (!rc->stage && e->path_len == 3 && (e->path[0] | 32) == 't' &&
-            (e->path[1] | 32) == 'm' && (e->path[2] | 32) == 'p') {
-            rc->stage = d;
-            continue;
-        }
-        apply_metadata(rc, e);
         free(d);
-    }
-    if (!path && rc->stage) { /* a subtree restore has no root */
-        apply_metadata(rc, &rc->stage->entry);
-        free(rc->stage);
-        rc->stage = NULL;
     }
 }
 
@@ -297,6 +279,7 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
 {
     restore_ctx rc;
     amisnap_manifest_pins pins;
+    const char *staging = dest->staging;
     int status;
 
     memset(result, 0, sizeof(*result));
@@ -312,7 +295,12 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
     status = restore_pass(&rc, snapid, &pins);
     if (status == AMISNAP_OK) {
         pins.compare = 1;
+        /* Not "tmp": the snapshot may have something of that name. Gone
+         * again before the root gets its datestamp, which that changes. */
+        dest->staging = AMISNAP_RESTORE_STAGING;
         status = restore_pass(&rc, snapid, &pins);
+        amisnap_backend_remove(dest, dest->staging);
+        dest->staging = staging;
     }
     if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
 
@@ -322,7 +310,6 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
         rc.dirs = d->parent;
         free(d);
     }
-    free(rc.stage);
     amisnap_manifest_pins_free(&pins);
     return status;
 }

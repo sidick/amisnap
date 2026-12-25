@@ -91,7 +91,7 @@ check_log timeit.log "^timeit: elapsed_ticks="
 check_log snapshot2.log "^Snapshot "
 check_log list.log " entries"
 check_log restore.log "^Restored .* 10000 files"
-if ! diff -r "$HERE/source-perf" "$HERE/repo-perf/restored" | grep -v '^Only in .*restored: tmp$' >"$OUT"; then
+if diff -r "$HERE/source-perf" "$HERE/repo-perf/restored" >"$OUT"; then
     echo "ok: restored files are identical"
 else
     echo "FAIL: restored files differ:"; head -5 "$OUT"

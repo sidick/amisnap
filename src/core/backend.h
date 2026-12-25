@@ -109,6 +109,9 @@ typedef struct {
 struct amisnap_backend {
     const amisnap_backend_ops *ops;
     void *ctx;
+    /* Top-level directory where uploads wait until they are whole, for the
+     * backends that need one. "tmp" unless changed; borrowed. */
+    const char *staging;
 };
 
 static inline int amisnap_backend_put(amisnap_backend *be, const char *key,

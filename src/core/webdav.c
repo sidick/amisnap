@@ -445,12 +445,13 @@ int amisnap_webdav_parse_url(const char *url, amisnap_webdav_url *out)
 
 static int webdav_exists(amisnap_backend *be, const char *key);
 
-/* Where `key` is uploaded: "tmp/<last part of key>". Makes tmp/ the first
- * time. */
-static int tmp_key(webdav_ctx *ctx, const char *key, char out[AMISNAP_WEBDAV_MAX_PATH])
+/* Where `key` is uploaded: "<staging>/<last part of key>". Makes that
+ * collection the first time. */
+static int tmp_key(amisnap_backend *be, const char *key, char out[AMISNAP_WEBDAV_MAX_PATH])
 {
+    webdav_ctx *ctx = (webdav_ctx *)be->ctx;
     const char *slash = strrchr(key, '/');
-    int n = snprintf(out, AMISNAP_WEBDAV_MAX_PATH, "tmp/%s", slash ? slash + 1 : key);
+    int n = snprintf(out, AMISNAP_WEBDAV_MAX_PATH, "%s/%s", be->staging, slash ? slash + 1 : key);
 
     if (n < 0 || n >= AMISNAP_WEBDAV_MAX_PATH) return AMISNAP_ERR_MALFORMED;
     if (!ctx->tmp_ready) {
@@ -529,7 +530,7 @@ static int webdav_put(amisnap_backend *be, const char *key, const void *data, si
     amisnap_http_response resp;
     int rc;
 
-    rc = tmp_key(ctx, key, tmp);
+    rc = tmp_key(be, key, tmp);
     if (rc != AMISNAP_OK) return rc;
     rc = webdav_build(ctx, "PUT", tmp, NULL, 0, data, len, &req);
     if (rc != AMISNAP_OK) return rc;
@@ -682,6 +683,7 @@ static int webdav_remove(amisnap_backend *be, const char *key)
     amisnap_http_response resp;
     int rc;
 
+    if (strcmp(key, be->staging) == 0) ctx->tmp_ready = 0;
     rc = webdav_build(ctx, "DELETE", key, NULL, 0, NULL, 0, &req);
     if (rc != AMISNAP_OK) return rc;
     rc = webdav_exchange(ctx, &req, &resp);
@@ -746,7 +748,7 @@ static int webdav_put_begin(amisnap_backend *be, const char *key, void **handle_
     char tmp[AMISNAP_WEBDAV_MAX_PATH];
     int rc;
 
-    rc = tmp_key(ctx, key, tmp);
+    rc = tmp_key(be, key, tmp);
     if (rc != AMISNAP_OK) return rc;
 
     h = (webdav_put_handle *)calloc(1, sizeof(*h));
@@ -963,6 +965,7 @@ int amisnap_backend_webdav_open(const amisnap_webdav_config *cfg, amisnap_transp
 
     out->ops = &webdav_ops;
     out->ctx = ctx;
+    out->staging = "tmp";
 
     rc = webdav_mkcol_abspath(ctx, ctx->base_path);
     if (rc != AMISNAP_OK) {

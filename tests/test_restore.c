@@ -180,7 +180,7 @@ static int swap_manifest(void *user)
 {
     order_ctx *ctx = (order_ctx *)user;
 
-    if (++ctx->calls == 9) {
+    if (++ctx->calls == 10) {
         char key[40];
         amisnap_buf mf;
         size_t i;
@@ -219,25 +219,33 @@ static void run_order_tests(void)
     put_entry(&rw, "A/B/f", AMISNAP_ETYPE_FILE);
     put_entry(&rw, "A/C", AMISNAP_ETYPE_FILE);
     put_entry(&rw, "AB", AMISNAP_ETYPE_DIR); /* not in A */
-    put_entry(&rw, "Tmp", AMISNAP_ETYPE_DIR);
-    put_entry(&rw, "Tmp/g", AMISNAP_ETYPE_FILE);
+    put_entry(&rw, "Dmp", AMISNAP_ETYPE_DIR);
+    put_entry(&rw, "Dmp/g", AMISNAP_ETYPE_FILE);
+    put_entry(&rw, "tmp", AMISNAP_ETYPE_FILE);
     put_entry(&rw, "z", AMISNAP_ETYPE_FILE);
     TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
     amisnap_repo_writer_free(&rw);
 
-    /* A directory after its contents, Tmp after every file, the root last. */
+    /* A directory after its contents, the root last. */
     memset(&ctx, 0, sizeof(ctx));
     memset(&opts, 0, sizeof(opts));
     opts.on_entry_restored = record_order;
     opts.user = &ctx;
     TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
-    TEST_CHECK(strcmp(ctx.order, "A/B/f;A/B!;A/C;A!;AB!;Tmp/g;z;Tmp!;!;") == 0);
+    TEST_CHECK(strcmp(ctx.order, "A/B/f;A/B!;A/C;A!;AB!;Dmp/g;Dmp!;tmp;z;!;") == 0);
+    TEST_CHECK(amisnap_backend_exists(&dest, "amisnap-restore.tmp") == 0);
+    {
+        amisnap_buf got; /* once in the way of the restore's own tmp directory */
+        TEST_CHECK(amisnap_backend_get(&dest, "tmp", &got) == AMISNAP_OK);
+        TEST_CHECK(got.len == 3);
+        amisnap_buf_free(&got);
+    }
 
     memset(ctx.order, 0, sizeof(ctx.order));
-    opts.subtree_prefix = (const uint8_t *)"Tmp";
+    opts.subtree_prefix = (const uint8_t *)"Dmp";
     opts.subtree_prefix_len = 3;
     TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) == AMISNAP_OK);
-    TEST_CHECK(strcmp(ctx.order, "Tmp/g;Tmp!;") == 0);
+    TEST_CHECK(strcmp(ctx.order, "Dmp/g;Dmp!;") == 0);
 
     /* Damage elsewhere doesn't stand in the way of a subtree... */
     amisnap_blake2s256("A/C", 3, hash);
@@ -267,7 +275,7 @@ static void run_order_tests(void)
     opts.should_abort = swap_manifest;
     TEST_CHECK(amisnap_restore_snapshot(&repo, &dest, NULL, AMISNAP_OBJCOMP_RAW, snapid, &opts, &r) ==
                AMISNAP_ERR_HASH_MISMATCH);
-    TEST_CHECK(ctx.calls == 9);
+    TEST_CHECK(ctx.calls == 10);
     TEST_CHECK(r.dirs_created == 0 && r.files_written == 0);
 
     amisnap_backend_close(&repo);

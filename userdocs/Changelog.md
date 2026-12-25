@@ -49,6 +49,8 @@ will follow the project's usual `VERSION.REVISION` scheme
 - **`RESTORE` with `SUBTREE=`** checks only the files it restores, not the
   whole snapshot: faster, and damage elsewhere no longer stops it. It
   also needs far less memory.
+- Fixed: `RESTORE` left an empty `tmp` drawer behind, and failed if the
+  snapshot had a file of that name at its top level.
 - **Safer WebDAV uploads**: a file gets its real name on the server only
   once all of it has arrived, so a dropped connection can't leave a
   broken one behind. It also takes fewer requests than before.

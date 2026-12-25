@@ -338,7 +338,8 @@ not:
   16 bytes of digest per piece read, so the second pass uses nothing the
   first didn't check. Metadata is applied to a file at once and to a
   directory when the walk leaves it, which replaces the reversed pass;
-  only the open directories are held. See `close_dirs()`.
+  only the open directories are held. See `close_dirs()`. Files are staged
+  in `amisnap-restore.tmp`, removed before the root gets its datestamp.
 
 Measured on the unchanged 10k-file run, emulated 68030/50, 1MB chip: 1824
 ticks (~36s), down from 2151, with 2MB of fast RAM. The build before

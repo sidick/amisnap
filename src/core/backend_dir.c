@@ -165,7 +165,7 @@ static int dir_put(amisnap_backend *be, const char *key, const void *data, size_
     rc = tmp_name_for_key(key, base, tmp_name, sizeof(tmp_name));
     if (rc != AMISNAP_OK) return rc;
 
-    rc = join_path(ctx, "tmp", tmp_dir, sizeof(tmp_dir));
+    rc = join_path(ctx, be->staging, tmp_dir, sizeof(tmp_dir));
     if (rc != AMISNAP_OK) return rc;
     if (snprintf(tmp_path, sizeof(tmp_path), "%s/%s", tmp_dir, tmp_name) >= (int)sizeof(tmp_path))
         return AMISNAP_ERR_MALFORMED;
@@ -222,7 +222,7 @@ static int dir_put_begin(amisnap_backend *be, const char *key, void **handle_out
     rc = tmp_name_for_key(key, base, tmp_name, sizeof(tmp_name));
     if (rc != AMISNAP_OK) { free(h); return rc; }
 
-    rc = join_path(ctx, "tmp", tmp_dir, sizeof(tmp_dir));
+    rc = join_path(ctx, be->staging, tmp_dir, sizeof(tmp_dir));
     if (rc != AMISNAP_OK) { free(h); return rc; }
     if (snprintf(h->tmp_path, sizeof(h->tmp_path), "%s/%s", tmp_dir, tmp_name) >= (int)sizeof(h->tmp_path)) {
         free(h);
@@ -466,5 +466,6 @@ int amisnap_backend_dir_open(const char *root, amisnap_backend *out)
 
     out->ops = &dir_ops;
     out->ctx = ctx;
+    out->staging = "tmp";
     return AMISNAP_OK;
 }

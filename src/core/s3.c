@@ -1008,6 +1008,7 @@ int amisnap_backend_s3_open(const amisnap_s3_config *cfg, amisnap_transport *tra
 
     out->ops = &s3_ops;
     out->ctx = ctx;
+    out->staging = "tmp";
     return AMISNAP_OK;
 
 fail:
