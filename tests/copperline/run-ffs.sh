@@ -209,6 +209,8 @@ EOF
     check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
     check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
     check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
+    check_log protect.log "^Snapshot 0000ffff00000002 is now protected$"
+    check_log list-protected.log "^0000ffff00000002 .*  protected$"
 
     # --- links (fixture/links.c): all kinds, among them one that comes before
     # its target, and hard links to what the snapshot doesn't have.

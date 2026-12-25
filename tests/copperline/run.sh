@@ -149,6 +149,8 @@ check_log shorten.log "^shorten: 2 renamed, 0 failed$"
 check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
 check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
+check_log protect.log "^Snapshot 0000ffff00000002 is now protected$"
+check_log list-protected.log "^0000ffff00000002 .*  protected$"
 python3 "$ROOT/tests/cross/check_order.py" "$HERE/repo" 3 || fail=1
 
 # --- content fidelity: RESTORE defaults to the latest snapshot

@@ -994,7 +994,8 @@ def cmd_list(args):
     for snapid in ids:
         mf = load_manifest(args.repo, snapid, subkeys)
         n = sum(1 for _ in mf.all_entries())
-        print("%s  %d entries" % (snapid, n))
+        keep = os.path.join(args.repo, "snapshots", snapid + ".keep")
+        print("%s  %d entries%s" % (snapid, n, "  protected" if os.path.exists(keep) else ""))
     return 0
 
 

@@ -489,6 +489,22 @@ static int resolve_snapid(amisnap_backend *be, const char *requested, char out[1
     }
 }
 
+/* Keeps out other runs that write to the repository: see repo.h's
+ * amisnap_repo_lock_acquire(). Says so if it can't. */
+static int lock_repo(amisnap_backend *be, const char *repo, const char *action)
+{
+    int rc = amisnap_repo_lock_acquire(be, action);
+
+    if (rc == AMISNAP_ERR_LOCKED)
+        amilog_err("AmiSnap: repository \"%s\" is locked by another SNAPSHOT, PRUNE or PROTECT "
+                   "-- if nothing is actually still running, remove its amisnap.lock\n",
+                   redact_url_for_log(repo));
+    else if (rc != AMISNAP_OK)
+        amilog_err("AmiSnap: cannot acquire repository lock on \"%s\" (error %d)\n",
+                   redact_url_for_log(repo), rc);
+    return rc;
+}
+
 /* --- repository key: amisnap.repo (repo_header.h) + passphrase
  * unwrap (repo_crypto.h) -- every command that opens a repository
  * calls this once, right after open_backend(), and threads the
@@ -1335,15 +1351,8 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
      * this matters (PRUNE's mark phase can't see this snapshot's
      * objects until the manifest is committed, so it would otherwise
      * look exactly like garbage to sweep). */
-    rc = amisnap_repo_lock_acquire(&be, "SNAPSHOT");
+    rc = lock_repo(&be, repo, "SNAPSHOT");
     if (rc != AMISNAP_OK) {
-        if (rc == AMISNAP_ERR_LOCKED)
-            amilog_err("AmiSnap: repository \"%s\" is locked by another SNAPSHOT or PRUNE "
-                       "-- if nothing is actually still running, remove its amisnap.lock\n",
-                       redact_url_for_log(repo));
-        else
-            amilog_err("AmiSnap: cannot acquire repository lock on \"%s\" (error %d)\n",
-                       redact_url_for_log(repo), rc);
         amisnap_backend_close(&be);
         if (have_exclude) amisnap_exclude_free(&exclude);
         return RETURN_FAIL;
@@ -1482,6 +1491,7 @@ static LONG cmd_list(const char *repo)
     repo_key_ctx rk;
     int rc, i;
     int degraded = 0; /* any snapshot's manifest unreadable/invalid */
+    unsigned char *flags; /* heap: `list` takes half the stack already */
 
     if (!repo) {
         amilog_err("AmiSnap: LIST needs REPO=<path>\n");
@@ -1508,6 +1518,16 @@ static LONG cmd_list(const char *repo)
         return RETURN_FAIL;
     }
 
+    flags = (unsigned char *)malloc((size_t)list.count + 1);
+    rc = flags ? amisnap_prune_list_protected(&be, (const char (*)[17])list.ids, (size_t)list.count, flags)
+               : AMISNAP_ERR_NOMEM;
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: cannot list protected snapshots (error %d)\n", rc);
+        free(flags);
+        amisnap_backend_close(&be);
+        return RETURN_FAIL;
+    }
+
     if (list.count == 0)
         amilog("No snapshots in \"%s\"\n", redact_url_for_log(repo));
 
@@ -1524,7 +1544,7 @@ static LONG cmd_list(const char *repo)
         rc = amisnap_repo_manifest_visit(&be, rk.have ? &rk.sk : NULL, list.ids[i], &v);
 
         if (rc != AMISNAP_OK || !ctx.seen) {
-            amilog("%s  (manifest invalid, error %d)\n", list.ids[i], rc);
+            amilog("%s  (manifest invalid, error %d)%s\n", list.ids[i], rc, flags[i] ? "  protected" : "");
             degraded = 1;
             continue;
         }
@@ -1532,11 +1552,14 @@ static LONG cmd_list(const char *repo)
         amilog("%s  %lu entries  %s", list.ids[i], (unsigned long)ctx.entry_count, ctx.source);
         if (ctx.exclude_count)
             amilog("  (%lu exclude rules)", (unsigned long)ctx.exclude_count);
+        if (flags[i])
+            amilog("  protected");
         if (ctx.comment[0])
             amilog("  \"%s\"", ctx.comment);
         amilog("\n");
     }
 
+    free(flags);
     amisnap_backend_close(&be);
     /* WARN, not OK, if any snapshot's manifest couldn't be read or
      * parsed -- a script using LIST as a repository health probe must
@@ -1652,17 +1675,8 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
         return RETURN_FAIL;
     }
 
-    /* Mutually exclusive against a concurrent SNAPSHOT (or PRUNE) --
-     * see repo.h's own comment on amisnap_repo_lock_acquire(). */
-    rc = amisnap_repo_lock_acquire(&be, "PRUNE");
+    rc = lock_repo(&be, repo, "PRUNE");
     if (rc != AMISNAP_OK) {
-        if (rc == AMISNAP_ERR_LOCKED)
-            amilog_err("AmiSnap: repository \"%s\" is locked by another SNAPSHOT or PRUNE "
-                       "-- if nothing is actually still running, remove its amisnap.lock\n",
-                       redact_url_for_log(repo));
-        else
-            amilog_err("AmiSnap: cannot acquire repository lock on \"%s\" (error %d)\n",
-                       redact_url_for_log(repo), rc);
         amisnap_backend_close(&be);
         return RETURN_FAIL;
     }
@@ -1704,7 +1718,9 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
         }
 
         for (i = 0; i < n; i++)
-            if (pl->del[i])
+            if (pl->del[i] == AMISNAP_PRUNE_PROTECTED)
+                amilog("Protected, not deleted: %s\n", pl->list.ids[i]);
+            else if (pl->del[i])
                 pl->delete_ids[delete_count++] = pl->list.ids[i];
 
         rc = amisnap_prune_execute(&be, rk.have ? &rk.sk : NULL, pl->delete_ids,
@@ -1715,8 +1731,8 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
     amisnap_repo_lock_release(&be);
     amisnap_backend_close(&be);
     if (rc == AMISNAP_ERR_PROTECTED) {
-        amilog_err("AmiSnap: snapshot is protected (it has a .keep file in snapshots/) -- "
-                   "nothing was deleted\n");
+        amilog_err("AmiSnap: snapshot %s is protected -- nothing was deleted. "
+                   "ACTION=UNPROTECT takes that away\n", snapid_arg ? snapid_arg : "");
         return RETURN_FAIL;
     }
     if (rc != AMISNAP_OK) {
@@ -1730,6 +1746,56 @@ static LONG cmd_prune(const char *repo, const char *snapid_arg, const LONG *keep
     amilog("Prune %s: %lu snapshots, %lu objects, %lu tmp entries removed\n",
            redact_url_for_log(repo), (unsigned long)result.snapshots_deleted,
            (unsigned long)result.objects_deleted, (unsigned long)result.tmp_deleted);
+    return RETURN_OK;
+}
+
+/* --- protect ----------------------------------------------------------------- */
+
+/* PROTECT and UNPROTECT. No passphrase: the marker is a file of its own, and
+ * whoever can write to the repository could delete the snapshot anyway. */
+static LONG cmd_protect(const char *repo, const char *snapid_arg, int protect)
+{
+    const char *action = protect ? "PROTECT" : "UNPROTECT";
+    amisnap_backend be;
+    char latest[17];
+    const char *snapid = snapid_arg;
+    int rc;
+
+    if (!repo || (!snapid_arg && !protect)) {
+        amilog_err("AmiSnap: %s needs REPO=<path>%s\n", action, protect ? "" : " and SNAPID=<id>");
+        return RETURN_ERROR;
+    }
+
+    rc = open_backend(repo, &be);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: cannot open repository \"%s\" (error %d)\n", redact_url_for_log(repo), rc);
+        return RETURN_FAIL;
+    }
+    rc = lock_repo(&be, repo, action);
+    if (rc != AMISNAP_OK) {
+        amisnap_backend_close(&be);
+        return RETURN_FAIL;
+    }
+
+    if (!snapid) {
+        rc = resolve_snapid(&be, NULL, latest);
+        snapid = rc == AMISNAP_OK ? latest : "(newest)";
+    }
+    if (rc == AMISNAP_OK) rc = amisnap_prune_protect(&be, snapid, protect);
+    amisnap_repo_lock_release(&be);
+    amisnap_backend_close(&be);
+
+    if (rc == AMISNAP_ERR_MALFORMED) {
+        amilog_err("AmiSnap: SNAPID=\"%s\" is not a snapshot id -- see ACTION=LIST\n", snapid);
+        return RETURN_ERROR;
+    }
+    if (rc == AMISNAP_ERR_NOT_FOUND)
+        amilog_err("AmiSnap: there is no snapshot %s\n", snapid);
+    else if (rc < 0)
+        amilog_err("AmiSnap: %s of %s failed (error %d)\n", action, snapid, rc);
+    if (rc < 0) return RETURN_FAIL;
+
+    amilog("Snapshot %s %s %sprotected\n", snapid, rc ? "is now" : "was already", protect ? "" : "un");
     return RETURN_OK;
 }
 
@@ -2619,6 +2685,9 @@ static const char exthelp[] =
     "             (default latest), FULL optional\n"
     "  PRUNE      apply retention -- REPO required; SNAPID, or KEEP_LAST\n"
     "             to keep that many snapshots of each source\n"
+    "  PROTECT    keep PRUNE from deleting a snapshot -- REPO required;\n"
+    "             SNAPID (default latest) optional\n"
+    "  UNPROTECT  let PRUNE delete it again -- REPO, SNAPID required\n"
     "  APPLYUAEM  apply a .uaem metadata sidecar -- SOURCE required\n"
     "  INIT       create a new repository -- REPO required; PASSPHRASE\n"
     "             to encrypt it, COMPRESS=LZ4|DEFLATE to compress it\n"
@@ -2741,6 +2810,9 @@ static int real_main(void *arg)
     } else if (str_ieq(action, "PRUNE")) {
         rc = cmd_prune((const char *)args[ARG_REPO], (const char *)args[ARG_SNAPID],
                         (const LONG *)args[ARG_KEEP_LAST]);
+    } else if (str_ieq(action, "PROTECT") || str_ieq(action, "UNPROTECT")) {
+        rc = cmd_protect((const char *)args[ARG_REPO], (const char *)args[ARG_SNAPID],
+                          str_ieq(action, "PROTECT"));
     } else if (str_ieq(action, "APPLYUAEM")) {
         rc = cmd_applyuaem((const char *)args[ARG_SOURCE]);
     } else if (str_ieq(action, "INIT")) {
@@ -2757,7 +2829,7 @@ static int real_main(void *arg)
         rc = RETURN_OK;
     } else {
         amilog_err("AmiSnap: unknown ACTION \"%s\" -- expected SNAPSHOT, RESTORE, LIST, VERIFY, "
-                       "PRUNE, APPLYUAEM, INIT, REKEY, BENCHMARK, or HELP\n",
+                       "PRUNE, PROTECT, UNPROTECT, APPLYUAEM, INIT, REKEY, BENCHMARK, or HELP\n",
                    action ? action : "");
         rc = RETURN_ERROR;
     }

@@ -204,16 +204,29 @@ static void protect_tests(void)
         snprintf(tag, sizeof(tag), "p%d", i);
         commit_snapshot(&repo, 3000 + (uint32_t)i, tag, ids[i]);
     }
+    TEST_CHECK(amisnap_prune_protect(&repo, ids[1], 1) == 1);
+    TEST_CHECK(amisnap_prune_protect(&repo, ids[1], 1) == 0);
     snprintf(key, sizeof(key), "snapshots/%s.keep", ids[1]);
-    TEST_CHECK(amisnap_backend_put(&repo, key, "", 0) == AMISNAP_OK);
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 1);
+    TEST_CHECK(amisnap_prune_protect(&repo, ids[1], 0) == 1);
+    TEST_CHECK(amisnap_prune_protect(&repo, ids[1], 0) == 0);
+    TEST_CHECK(amisnap_backend_exists(&repo, key) == 0);
+    TEST_CHECK(amisnap_backend_put(&repo, key, "", 0) == AMISNAP_OK); /* any contents will do */
+    TEST_CHECK(amisnap_prune_protect(&repo, "0123456789abcdef", 1) == AMISNAP_ERR_NOT_FOUND);
+    TEST_CHECK(amisnap_prune_protect(&repo, "0123456789abcdef", 0) == 0);
+    TEST_CHECK(amisnap_prune_protect(&repo, "0123456789ABCDEF", 1) == AMISNAP_ERR_MALFORMED);
+    TEST_CHECK(amisnap_prune_protect(&repo, "../amisnap.repo", 1) == AMISNAP_ERR_MALFORMED);
+    TEST_CHECK(amisnap_prune_protect(&repo, "0123456789abcdef0", 1) == AMISNAP_ERR_MALFORMED);
     /* Names we don't know are not ours to touch. */
     TEST_CHECK(amisnap_backend_put(&repo, "packs/0/x", "x", 1) == AMISNAP_OK);
     TEST_CHECK(amisnap_backend_put(&repo, "snapshots/notes", "x", 1) == AMISNAP_OK);
 
     TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 4, 2, del, &bad) == AMISNAP_OK);
-    TEST_CHECK(memcmp(del, "\1\0\0\0", 4) == 0);
+    TEST_CHECK(memcmp(del, "\1\2\0\0", 4) == 0);
     TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 4, 0, del, &bad) == AMISNAP_OK);
-    TEST_CHECK(memcmp(del, "\1\0\1\1", 4) == 0);
+    TEST_CHECK(memcmp(del, "\1\2\1\1", 4) == 0);
+    TEST_CHECK(amisnap_prune_keep_last(&repo, NULL, (const char (*)[17])ids, 4, 9, del, &bad) == AMISNAP_OK);
+    TEST_CHECK(memcmp(del, "\0\2\0\0", 4) == 0);
 
     delete_ids[0] = ids[0];
     delete_ids[1] = ids[1];

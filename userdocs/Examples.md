@@ -126,6 +126,12 @@ AmiSnap ACTION=PRUNE REPO=Backup:MyRepo SNAPID=0000000000000605
 `KEEP_LAST=<n>` keeps the `n` most recent snapshots of each `SOURCE=` and
 deletes the rest; `SNAPID=` deletes exactly one, named snapshot instead.
 
+To keep the newest snapshot whatever you prune later:
+
+```
+AmiSnap ACTION=PROTECT REPO=Backup:MyRepo
+```
+
 ## Verifying integrity
 
 ```

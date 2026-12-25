@@ -13,7 +13,7 @@ TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `LIST`, `VERIFY`, `PRUNE`,
-`APPLYUAEM`, `INIT`, `REKEY`, `BENCHMARK`, `HELP` (case-insensitive).
+`PROTECT`, `UNPROTECT`, `APPLYUAEM`, `INIT`, `REKEY`, `BENCHMARK`, `HELP` (case-insensitive).
 Each keyword below only does something for the actions it's listed
 under; giving it elsewhere is silently ignored, not an error, since one
 shared template covers every action (see "Why one template" at the end
@@ -155,7 +155,8 @@ AmiSnap ACTION=LIST REPO=<path>
 ```
 
 Prints every snapshot in the repository: id, number of entries, source,
-number of exclude rules if it was made with any, and comment.
+number of exclude rules if it was made with any, whether it is
+[protected](#protect-and-unprotect), and comment.
 
 ## VERIFY
 
@@ -194,11 +195,26 @@ being deleted.
 Calendar-bucketed retention (daily/weekly/monthly, beyond plain
 "keep the last N") is not implemented yet.
 
-**Protecting a snapshot:** put a file named after it, ending in `.keep`,
-next to it in the repository, for example
-`Echo >Repo:snapshots/000045e2041b07f0.keep ""`. `PRUNE SNAPID=` then
-refuses to delete it, and `KEEP_LAST=` passes over it without counting it.
-Delete the file to unprotect it.
+A [protected](#protect-and-unprotect) snapshot is never deleted.
+`SNAPID=` with one stops with an error; `KEEP_LAST=` passes over it, names
+it, and doesn't count it as one of the `n`.
+
+## PROTECT and UNPROTECT
+
+```
+AmiSnap ACTION=PROTECT REPO=<path> [SNAPID=<id>]
+AmiSnap ACTION=UNPROTECT REPO=<path> SNAPID=<id>
+```
+
+`PROTECT` keeps `PRUNE` from deleting a snapshot, for example the last one
+from before a system upgrade. Without `SNAPID=` it is the newest.
+`UNPROTECT` takes that away again. Neither needs the passphrase of an
+encrypted repository.
+
+A protected snapshot has a file next to it in the repository, such as
+`snapshots/000045e2041b07f0.keep`, which can also be made or deleted by
+hand. It only stops `PRUNE`: anyone who can write to the repository can
+still delete the files themselves.
 
 ## APPLYUAEM
 

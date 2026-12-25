@@ -323,12 +323,10 @@ static int copy_first_root(void *user, const amisnap_volume_meta *vol)
     return 0;
 }
 
-#define KEPT 2
-
 typedef struct {
     const char (*ids)[17];
     size_t count;
-    unsigned char *del;
+    unsigned char *flags;
 } keep_ctx;
 
 static void note_keep(void *user, const char *name)
@@ -338,7 +336,41 @@ static void note_keep(void *user, const char *name)
 
     if (strlen(name) != 21 || strcmp(name + 16, ".keep") != 0) return;
     for (i = 0; i < kc->count; i++)
-        if (memcmp(kc->ids[i], name, 16) == 0) kc->del[i] = KEPT;
+        if (memcmp(kc->ids[i], name, 16) == 0) kc->flags[i] = AMISNAP_PRUNE_PROTECTED;
+}
+
+int amisnap_prune_list_protected(amisnap_backend *repo, const char (*ids)[17], size_t count,
+                                  unsigned char *flags)
+{
+    keep_ctx kc;
+
+    memset(flags, 0, count);
+    kc.ids = ids;
+    kc.count = count;
+    kc.flags = flags;
+    return amisnap_backend_list(repo, "snapshots", note_keep, &kc);
+}
+
+int amisnap_prune_protect(amisnap_backend *repo, const char *snapid, int protect)
+{
+    static const char text[] = "protected\n"; /* for whoever looks: it has no meaning */
+    char key[SNAPID_KEY_LEN + 2];
+    int rc;
+
+    if (strlen(snapid) != 16 || strspn(snapid, "0123456789abcdef") != 16) return AMISNAP_ERR_MALFORMED;
+
+    if (protect) {
+        snprintf(key, sizeof(key), "snapshots/%s.mf", snapid);
+        rc = amisnap_backend_exists(repo, key);
+        if (rc < 0) return rc;
+        if (!rc) return AMISNAP_ERR_NOT_FOUND;
+    }
+    snprintf(key, sizeof(key), "snapshots/%s.keep", snapid);
+    rc = amisnap_backend_exists(repo, key);
+    if (rc < 0) return rc;
+    if ((rc != 0) == (protect != 0)) return 0;
+    rc = protect ? amisnap_backend_put(repo, key, text, sizeof(text) - 1) : amisnap_backend_remove(repo, key);
+    return rc == AMISNAP_OK ? 1 : rc;
 }
 
 int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
@@ -347,25 +379,20 @@ int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *s
 {
     source_group *groups = NULL;
     size_t ngroups = 0, i, g;
-    keep_ctx kc;
     int rc;
 
     *bad = count;
-    memset(del, 0, count);
-    if (keep >= count) return AMISNAP_OK;
-
-    kc.ids = ids;
-    kc.count = count;
-    kc.del = del;
-    rc = amisnap_backend_list(repo, "snapshots", note_keep, &kc);
+    rc = amisnap_prune_list_protected(repo, ids, count, del);
+    if (rc == AMISNAP_OK && keep >= count) return AMISNAP_OK;
     if (rc != AMISNAP_OK) return rc;
 
     for (i = count; i-- > 0; ) { /* newest first */
         root_copy root;
         amisnap_manifest_visitor v;
 
-        if (del[i] == KEPT || keep == 0) { /* kept, and doesn't count */
-            del[i] = del[i] != KEPT;
+        if (del[i] == AMISNAP_PRUNE_PROTECTED) continue; /* and doesn't count */
+        if (keep == 0) {
+            del[i] = AMISNAP_PRUNE_DELETE;
             continue;
         }
 
@@ -398,7 +425,7 @@ int amisnap_prune_keep_last(amisnap_backend *repo, const amisnap_repo_subkeys *s
             free(root.data);
         }
         if (++groups[g].seen > keep)
-            del[i] = 1;
+            del[i] = AMISNAP_PRUNE_DELETE;
     }
 
     for (g = 0; g < ngroups; g++) free(groups[g].root);

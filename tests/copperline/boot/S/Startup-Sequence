@@ -26,3 +26,5 @@ links SHOW Restored:Links Results:links-show2.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Results:Links LOG=Results:links-restore3.log
 links SHOW Results:Links Results:links-show3.log
 links SPOIL Restored:Links WIPE
+AmiSnap ACTION=PROTECT REPO=Repo: LOG=Results:protect.log
+AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list-protected.log

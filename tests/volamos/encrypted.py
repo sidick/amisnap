@@ -141,11 +141,24 @@ def main():
     if mf.volumes[0][0].get("exclude") != [b"*deeper.txt", b"/nothing/"]:
         failed.append("exclude")
         print("FAIL: volume record %r" % mf.volumes[0][0])
-    with open(os.path.join(plain, "snapshots", newest + ".keep"), "w"):
-        pass
+    base = argv[:-3] + ["REPO=Repo:"]
+    oldest = sorted(os.listdir(os.path.join(plain, "snapshots")))[0][:16]
+    check("PROTECT", base + ["ACTION=PROTECT", "SNAPID=" + oldest], 0, oldest + " is now protected")
+    check("UNPROTECT", base + ["ACTION=UNPROTECT", "SNAPID=" + oldest], 0, oldest + " is now unprotected")
+    check("UNPROTECT without SNAPID", base + ["ACTION=UNPROTECT"], 10, "needs")
+    check("PROTECT, no id", base + ["ACTION=PROTECT", "SNAPID=../x"], 10, "not a snapshot id")
+    check("PROTECT, no such snapshot", base + ["ACTION=PROTECT", "SNAPID=" + "0" * 16], 20, "there is no")
+    check("PROTECT the newest", base + ["ACTION=PROTECT"], 0, newest + " is now protected")
+    check("PROTECT again", base + ["ACTION=PROTECT"], 0, newest + " was already protected")
+    check("LIST, protected", base + ["ACTION=LIST"], 5, newest + r"  .*rules\)  protected\s")
+    if os.path.exists(os.path.join(plain, "amisnap.lock")):
+        failed.append("lock")
+        print("FAIL: PROTECT left the lock")
     prune = argv[:-3] + ["ACTION=PRUNE", "REPO=Repo:"]
     check("PRUNE a protected snapshot", prune + ["SNAPID=" + newest], 20, "is protected")
-    check("PRUNE KEEP_LAST=0 around it", prune + ["KEEP_LAST=0"], 0, r": \d+ snapshots")
+    check("PRUNE KEEP_LAST=0 around it", prune + ["KEEP_LAST=0"], 0,
+          "Protected, not deleted: " + newest + r"\s(?s:.*): \d+ snapshots")
+    check("reader list", [sys.executable, READER, "list", plain], 0, newest + r"  \d+ entries  protected\s")
     left = sorted(os.listdir(os.path.join(plain, "snapshots")))
     if left != [newest + ".keep", newest + ".mf"]:
         failed.append("keep")
