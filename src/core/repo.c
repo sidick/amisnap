@@ -123,9 +123,10 @@ int amisnap_repo_writer_volume(amisnap_repo_writer *rw, const amisnap_volume_met
     return amisnap_manifest_writer_volume(&rw->mw, vol);
 }
 
-int amisnap_repo_writer_volume_end(amisnap_repo_writer *rw, uint16_t maxnamelen, uint16_t caps_flags)
+int amisnap_repo_writer_volume_end(amisnap_repo_writer *rw, uint16_t maxnamelen, uint16_t caps_flags,
+                                    const amisnap_buf *missed)
 {
-    return amisnap_manifest_writer_volume_end(&rw->mw, maxnamelen, caps_flags);
+    return amisnap_manifest_writer_volume_end(&rw->mw, maxnamelen, caps_flags, missed);
 }
 
 /* Shared by both amisnap_repo_writer_file() and the chunked writer

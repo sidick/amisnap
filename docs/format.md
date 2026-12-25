@@ -257,9 +257,17 @@ directory is excluded too.
 
 ### REC_VOLEND (tag 0x0006) — optional, after a volume's last entry
 
-May carry VOL_CAPS (0x0034), as in REC_VOLUME, and wins over it. A writer
-only knows these once it has walked the volume, so this saves walking it
-twice. Not an entry: END_COUNT leaves it out.
+| tag    | name          | value |
+|--------|---------------|-------|
+| 0x0034 | VOL_CAPS      | as in REC_VOLUME, and wins over it |
+| 0x0036 | VOL_MISSED    | string, repeatable: an E_PATH that existed but, itself or something below it, is not in this snapshot although no exclude rule says so: it could not be read, or is a link that can't be recorded. A single empty string: there were none. Absent: not known |
+
+A writer only knows these once it has walked the volume, so this saves
+walking it twice. Not an entry: END_COUNT leaves it out.
+
+Before deleting something because it is not in a snapshot, a reader MUST
+check both VOL_EXCLUDE and VOL_MISSED, and delete nothing if either is
+absent.
 
 ### REC_ENTRY (tag 0x8004, critical) — one per path
 

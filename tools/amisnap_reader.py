@@ -115,6 +115,7 @@ TAG_VOL_NAME = 0x0031
 TAG_VOL_DOSTYPE = 0x0032
 TAG_VOL_CREATED = 0x0033
 TAG_VOL_CAPS = 0x0034
+TAG_VOL_MISSED = 0x0036
 
 # REC_ENTRY fields
 TAG_E_PATH = 0x8040
@@ -665,10 +666,13 @@ def parse_manifest(buf):
             if not volumes:
                 raise FormatError("REC_VOLEND before any REC_VOLUME")
             fields = parse_fields(value)
-            require_no_unknown_critical(fields, {TAG_VOL_CAPS}, "REC_VOLEND")
+            require_no_unknown_critical(fields, {TAG_VOL_CAPS, TAG_VOL_MISSED}, "REC_VOLEND")
             for ftag, v in fields:
                 if ftag == TAG_VOL_CAPS:
                     volumes[-1][0].update(decode_vol_caps(v))
+            missed = [decode_string(v) for ftag, v in fields if ftag == TAG_VOL_MISSED]
+            if missed:  # absent: not known
+                volumes[-1][0]["missed"] = [p for p in missed if p]
         elif tag == REC_END:
             end = decode_end(value)
             if end["count"] != entry_count:

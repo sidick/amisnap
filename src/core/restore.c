@@ -191,6 +191,11 @@ static int open_dir_push(restore_ctx *rc, const amisnap_entry_meta *entry)
     return AMISNAP_OK;
 }
 
+static int one_more_pass(const restore_ctx *rc)
+{
+    return rc->links > 0 || (rc->opts && rc->opts->before_links);
+}
+
 /* Applies the metadata of every open directory that `path` is not in, or of
  * all of them if NULL.
  *
@@ -201,14 +206,15 @@ static int open_dir_push(restore_ctx *rc, const amisnap_entry_meta *entry)
  */
 static void close_dirs(restore_ctx *rc, const uint8_t *path, size_t path_len)
 {
-    /* Making a link changes the directory it is in, too. */
-    int links_to_come = rc->pass == PASS_WRITE && rc->links > 0;
+    /* Making a link changes the directory it is in, too, and so may
+     * before_links(). */
+    int more_to_come = rc->pass == PASS_WRITE && one_more_pass(rc);
 
     while (rc->dirs) {
         open_dir *d = rc->dirs;
 
         if (path && path_in_subtree(path, path_len, d->entry.path, d->entry.path_len)) return;
-        if (!links_to_come) apply_metadata(rc, &d->entry);
+        if (!more_to_come) apply_metadata(rc, &d->entry);
         rc->dirs = d->parent;
         free(d);
     }
@@ -266,7 +272,7 @@ static int link_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
     close_dirs(rc, entry->path, entry->path_len);
     if (entry->type == AMISNAP_ETYPE_DIR) return open_dir_push(rc, entry);
-    if (is_link(entry)) {
+    if (is_link(entry) && rc->links > 0) {
         if (rc->opts->make_link(rc->opts->user, entry)) rc->result->links_made++;
         else rc->result->links_skipped++;
     }
@@ -382,7 +388,8 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
         dest->staging = staging;
     }
     if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);
-    if (status == AMISNAP_OK && rc.links > 0) {
+    if (status == AMISNAP_OK && opts && opts->before_links) status = opts->before_links(opts->user);
+    if (status == AMISNAP_OK && one_more_pass(&rc)) {
         rc.pass = PASS_LINKS;
         status = restore_pass(&rc, snapid, &pins);
         if (status == AMISNAP_OK) close_dirs(&rc, NULL, 0);

@@ -19,6 +19,7 @@
 
 #define TAG_VOL_ROOT    0x8030u
 #define TAG_VOL_EXCLUDE 0x0035u
+#define TAG_VOL_MISSED  0x0036u
 #define TAG_VOL_NAME    0x0031u
 #define TAG_VOL_DOSTYPE 0x0032u
 #define TAG_VOL_CREATED 0x0033u
@@ -206,9 +207,10 @@ int amisnap_manifest_writer_volume(amisnap_manifest_writer *w, const amisnap_vol
 }
 
 int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxnamelen,
-                                        uint16_t caps_flags)
+                                        uint16_t caps_flags, const amisnap_buf *missed)
 {
     amisnap_buf body;
+    size_t pos = 0;
     int rc;
 
     if (w->error != AMISNAP_OK) return w->error;
@@ -216,6 +218,14 @@ int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxn
 
     amisnap_buf_init(&body);
     rc = encode_caps(&body, maxnamelen, caps_flags);
+    if (rc == AMISNAP_OK && missed && missed->len == 0)
+        rc = amisnap_buf_field_string(&body, TAG_VOL_MISSED, (const uint8_t *)"", 0);
+    while (rc == AMISNAP_OK && missed && pos < missed->len) {
+        size_t len = strlen((const char *)missed->data + pos);
+
+        rc = amisnap_buf_field_string(&body, TAG_VOL_MISSED, missed->data + pos, len);
+        pos += len + 1;
+    }
     if (rc == AMISNAP_OK)
         rc = amisnap_buf_field(&w->body, REC_VOLEND_TAG, body.data, body.len);
     amisnap_buf_free(&body);
@@ -509,6 +519,9 @@ static int decode_volend(const uint8_t *val, size_t vlen, amisnap_manifest_recor
     size_t flen;
     int rc, found = 0;
 
+    memset(&rec->u.caps, 0, sizeof(rec->u.caps));
+    rec->u.caps.body = val;
+    rec->u.caps.body_len = vlen;
     amisnap_cursor_init(&f, val, vlen);
     while ((rc = amisnap_cursor_field(&f, &tag, &fval, &flen)) == 1) {
         if (tag == TAG_VOL_CAPS) {
@@ -516,11 +529,37 @@ static int decode_volend(const uint8_t *val, size_t vlen, amisnap_manifest_recor
             rec->u.caps.maxnamelen = amisnap_get_be16(fval);
             rec->u.caps.flags = amisnap_get_be16(fval + 2);
             found = 1;
+        } else if (tag == TAG_VOL_MISSED) {
+            const uint8_t *path;
+            size_t len;
+
+            rc = amisnap_decode_string(fval, flen, &path, &len);
+            if (rc != AMISNAP_OK) return rc;
+            rec->u.caps.has_missed = found = 1;
         } else if (tag & AMISNAP_TAG_CRITICAL) {
             return AMISNAP_ERR_CRITICAL_TAG;
         }
     }
     return rc < 0 ? rc : found;
+}
+
+int amisnap_manifest_missed(const uint8_t *body, size_t len,
+                             void (*visit)(void *user, const uint8_t *path, size_t path_len), void *user)
+{
+    amisnap_cursor f;
+    uint16_t tag;
+    const uint8_t *fval, *path;
+    size_t flen, path_len;
+    int rc;
+
+    amisnap_cursor_init(&f, body, len);
+    while ((rc = amisnap_cursor_field(&f, &tag, &fval, &flen)) == 1) {
+        if (tag != TAG_VOL_MISSED) continue;
+        rc = amisnap_decode_string(fval, flen, &path, &path_len);
+        if (rc != AMISNAP_OK) return rc;
+        if (path_len > 0) visit(user, path, path_len);
+    }
+    return rc;
 }
 
 static int reader_start(amisnap_manifest_reader *r)

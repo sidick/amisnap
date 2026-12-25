@@ -27,6 +27,8 @@ typedef struct {
     size_t last_len, last_cap;
     int have, at_end, complete;
     int yielded; /* the current entry was returned */
+    int has_missed;     /* once amisnap_base_finish() says it is sound: */
+    amisnap_buf missed; /* for amisnap_manifest_missed() */
     int error; /* AMISNAP_OK, or why the base can no longer be used */
 } amisnap_base;
 

@@ -67,6 +67,11 @@ typedef struct {
      * counted in links_skipped and otherwise ignored. */
     int (*make_link)(void *user, const amisnap_entry_meta *entry);
 
+    /* Optional: called once, when every file and directory is there, but no
+     * link yet, and no directory has its metadata. Returns AMISNAP_OK, or an
+     * error that ends the restore. */
+    int (*before_links)(void *user);
+
     /* Optional: polled once per entry in each pass (see below).
      * Returning nonzero aborts the restore immediately with
      * AMISNAP_ERR_ABORTED -- what's already been written to `dest`

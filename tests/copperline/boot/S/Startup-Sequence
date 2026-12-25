@@ -45,6 +45,19 @@ AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Full LOG=Results:plan-fits.log
 links SHOW Restored:Full Results:plan-fits-show.log
 links SPOIL Restored:Full WIPE
 links SPOIL 0 FILL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE LOG=Results:delete-fresh.log
+links SPOIL Restored:Del EXTRA
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE LOG=Results:delete-refused.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE DRYRUN LOG=Results:delete-dry.log
+links SHOW Restored:Del Results:delete-before.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE SUBTREE=D LOG=Results:delete-sub.log
+links SHOW Restored:Del Results:delete-sub-show.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:delete.log
+links SHOW Restored:Del Results:delete-show.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 LOG=Results:delete-compare.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Repo: DELETE FORCE LOG=Results:delete-repo.log
+AmiSnap ACTION=RESTORE REPO=Repo: SNAPID=0000ffff00000001 DEST=Restored:Del DELETE DRYRUN LOG=Results:delete-other.log
+links SPOIL Restored:Del WIPE
 AmiSnap ACTION=PROTECT REPO=Repo: LOG=Results:protect.log
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list-protected.log
 links SPOIL Source:Links EDIT

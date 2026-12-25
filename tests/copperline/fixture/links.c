@@ -8,6 +8,7 @@
  * `links SPOIL <n> FILL`     fills Restored: until <n> blocks are free, or
  *                            does nothing if that isn't an OFS or FFS disk
  * `links SPOIL <root> EDIT`   changes one thing about each of several files
+ * `links SPOIL <root> EXTRA`  adds to a restored copy what isn't in the snapshot
  * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
  *
  * Never shipped -- same convention as this repo's own stage.c.
@@ -88,7 +89,8 @@ static void spoil(const char *root)
 static void wipe(const char *root)
 {
     static const char *const names[] = {
-        "A", "E/hard", "E/up", "harddir", "outside", "x", "soft", "dangling", "exclude", "D/orig", "D", "E", ""
+        "A", "E/hard", "E/up", "harddir", "outside", "x", "soft", "dangling", "exclude", "D/orig", "D/new", "D/sub/deep", "D/sub",
+        "Skip/x", "Skip", "outsidedir/x", "outsidedir", "D", "E", ""
     };
     char a[200];
     size_t i;
@@ -125,6 +127,29 @@ static void edit(const char *root)
     sprintf(a, "%s/outside", root); SetComment((STRPTR)a, (STRPTR)"another");
     sprintf(a, "%s/x", root); DeleteFile((STRPTR)a);
     sprintf(a, "%s/Skip/more", root); put(a, "excluded");
+}
+
+static void extra(const char *root)
+{
+    char a[200], b[200];
+
+    sprintf(a, "%s/D/new", root); put(a, "new");
+    sprintf(a, "%s/D/sub", root); drawer(a);
+    sprintf(a, "%s/D/sub/deep", root); put(a, "new");
+    SetProtection((STRPTR)a, FIBF_DELETE);
+    /* The same file to the filesystem, though not to a list of names. */
+    sprintf(a, "%s/D/orig", root); sprintf(b, "%s/D/ORIG", root);
+    Rename((STRPTR)a, (STRPTR)b);
+    sprintf(a, "%s/E/tonew", root); hard(a, "Source:root.txt");
+    sprintf(b, "%s/exclude", root);
+    sprintf(a, "%s/E/hard2", root); hard(a, b);
+    sprintf(a, "%s/E/soft2", root); soft(a, "/D");
+    sprintf(a, "%s/zz", root); put(a, "new");
+    /* Left out by the rules, and named by SNAPSHOT as left out. */
+    sprintf(a, "%s/Skip", root); drawer(a);
+    sprintf(a, "%s/Skip/x", root); put(a, "mine");
+    sprintf(a, "%s/outsidedir", root); drawer(a);
+    sprintf(a, "%s/outsidedir/x", root); put(a, "mine");
 }
 
 static LONG free_blocks(void)
@@ -217,11 +242,16 @@ int main(int argc, char **argv)
     else if (argc == 4 && strcmp(argv[3], "WIPE") == 0) wipe(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "BLOCK") == 0) block(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "EDIT") == 0) edit(argv[2]);
+    else if (argc == 4 && strcmp(argv[3], "EXTRA") == 0) extra(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "FILL") == 0) { unfill(); if (atol(argv[2]) > 0) fill(atol(argv[2])); }
     else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
         show(log, argv[2], "");
         show(log, argv[2], "/D");
         show(log, argv[2], "/E");
+        if (strstr(argv[2], "Del")) {
+            show(log, argv[2], "/Skip");
+            show(log, argv[2], "/outsidedir");
+        }
         fprintf(log, "links: end\n");
         fclose(log);
     }

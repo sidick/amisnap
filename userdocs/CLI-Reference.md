@@ -10,7 +10,7 @@ quotes). The full template, verbatim from the binary itself:
 ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
 TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
-FORCE/S,AGAINST/K
+FORCE/S,AGAINST/K,DELETE/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `COMPARE`, `LIST`, `VERIFY`,
@@ -118,7 +118,7 @@ hard links, so there each is saved as a file.
 
 ```
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> [SNAPID=<id>]
-                       [SUBTREE=<path>] [DRYRUN] [FORCE]
+                       [SUBTREE=<path>] [DRYRUN] [FORCE] [DELETE]
 ```
 
 Restores content and metadata from a snapshot into `DEST=`. Without
@@ -167,6 +167,32 @@ checked again as it is written. Metadata (protection, comment, datestamp,
 owner where supported) is applied after content, so a restrictive
 protection mask never blocks the restore itself. A file that is already
 in `DEST=` is replaced, even if it is protected from deletion.
+
+**`DELETE`** also deletes what is in `DEST=` but not in the snapshot, so
+that `DEST=` ends up as the snapshot has it. Without it, files added since
+the snapshot stay. **There is no undo**, and what is deleted may not be in
+the repository at all, so look at the list first:
+
+```
+AmiSnap ACTION=RESTORE REPO=Backup:MyRepo DEST=Work: DELETE DRYRUN
+```
+
+- The plan lists everything that will be deleted, and counts it, before
+  anything is written. `RESTORE` doesn't ask.
+- Nothing is deleted until every file has been restored. If the restore
+  fails before that, nothing has been deleted. So the disk needs room for
+  both at once.
+- With `SUBTREE=`, nothing outside it is deleted.
+- What the snapshot's exclude rules left out stays. So does anything that
+  `SNAPSHOT` couldn't read: it is listed as `Keep`, and the return code is 5.
+- If `DEST=` isn't where the snapshot was taken, `DELETE` only works with
+  `FORCE`. Restoring into the wrong drawer would delete everything in it.
+- It refuses if the repository is in `DEST=`, or if `DEST=` has another
+  repository with snapshots that this snapshot doesn't have.
+- It refuses with a snapshot that doesn't record what it left out, which
+  AmiSnap has only done since `DELETE` exists.
+- Files protected from deletion are deleted too. One that is in use stays,
+  and is named in the log. So put `LOG=` outside `DEST=`.
 
 **Links** are made last, and replace a file of the same name:
 

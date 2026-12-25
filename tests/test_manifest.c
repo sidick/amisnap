@@ -120,7 +120,7 @@ static void volume_end_tests(void)
 
     amisnap_manifest_writer_init(&w);
     build_sample(&w);
-    TEST_CHECK(amisnap_manifest_writer_volume_end(&w, 31, AMISNAP_VOLCAP_OWNER) == AMISNAP_OK);
+    TEST_CHECK(amisnap_manifest_writer_volume_end(&w, 31, AMISNAP_VOLCAP_OWNER, NULL) == AMISNAP_OK);
     TEST_CHECK(amisnap_manifest_writer_finish(&w, "0123456789abcdef", &out) == AMISNAP_OK);
     amisnap_manifest_writer_free(&w);
     memset(&v, 0, sizeof(v)); /* a reader that doesn't care skips it */

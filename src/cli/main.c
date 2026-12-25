@@ -55,6 +55,8 @@
 #include "restore.h"
 #include "dest.h"
 #include "plan.h"
+#include "extras.h"
+#include "restore_delete.h"
 #include "restore_link.h"
 #include "restore_meta.h"
 #include "scan.h"
@@ -621,7 +623,17 @@ typedef struct {
                            * own choice (see cmd_snapshot's own TEMPLATE help text) */
     const amisnap_exclude_list *exclude; /* NULL if none */
     size_t files_ok, files_failed, files_unchanged, files_paranoid_mismatch, entries_kept;
+    amisnap_buf missed; /* there, but not in this snapshot: for VOL_MISSED */
 } snapshot_ctx;
+
+static int snapshot_missed(snapshot_ctx *ctx, const void *path, size_t len, long ioerr)
+{
+    int rc;
+
+    if (ioerr == ERROR_OBJECT_NOT_FOUND) return AMISNAP_OK; /* gone meanwhile */
+    rc = amisnap_buf_bytes(&ctx->missed, path, len);
+    return rc == AMISNAP_OK ? amisnap_buf_bytes(&ctx->missed, "", 1) : rc;
+}
 
 /* Sets the archive bit on the just-backed-up source file (best-effort,
  * failure silently ignored -- see below) so a later snapshot can
@@ -692,7 +704,7 @@ static int snapshot_file_failed(snapshot_ctx *ctx, const amisnap_entry_meta *ent
            (const char *)entry->path, why,
            keep ? "keeping the previous snapshot's copy" : "not in this snapshot");
     if (!keep)
-        return 0;
+        return snapshot_missed(ctx, entry->path, entry->path_len, ioerr);
     ctx->entries_kept++;
     return amisnap_repo_writer_entry(ctx->rw, prev);
 }
@@ -728,7 +740,7 @@ static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len,
         snprintf(why, sizeof(why), "error %ld", ioerr);
     amilog("Cannot read directory \"%.*s\" (%s) -- keeping %lu entries from the previous "
            "snapshot\n", (int)path_len, path, why, (unsigned long)kept);
-    return 0;
+    return snapshot_missed(ctx, path, path_len, ioerr);
 }
 
 static const char *fault_text(long ioerr, char *buf, size_t size)
@@ -742,10 +754,9 @@ static int snapshot_on_link_skipped(void *user, const char *path, size_t path_le
 {
     char why[84];
 
-    (void)user;
     amilog("Link \"%.*s\" is not in the snapshot (%s)\n", (int)path_len, path,
            ioerr ? fault_text(ioerr, why, sizeof(why)) : "its directory is outside SOURCE or excluded");
-    return 0;
+    return snapshot_missed((snapshot_ctx *)user, path, path_len, ioerr);
 }
 
 static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
@@ -1224,6 +1235,7 @@ static int snapshot_attempt(snapshot_ctx *ctx, amisnap_backend *be, const repo_k
     ctx->base = NULL;
     ctx->files_ok = ctx->files_failed = ctx->files_unchanged = 0;
     ctx->files_paranoid_mismatch = ctx->entries_kept = 0;
+    amisnap_buf_init(&ctx->missed);
 
     DateStamp(&now);
     memset(&snap, 0, sizeof(snap));
@@ -1298,12 +1310,13 @@ static int snapshot_attempt(snapshot_ctx *ctx, amisnap_backend *be, const repo_k
     if (rc == AMISNAP_OK) {
         what = "commit snapshot";
         rc = amisnap_repo_writer_volume_end(&rw, caps.maxnamelen,
-                                            caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0);
+                                            caps.owner_supported ? AMISNAP_VOLCAP_OWNER : 0, &ctx->missed);
     }
     if (rc == AMISNAP_OK)
         rc = amisnap_repo_writer_finish(&rw, snapid);
 
 out:
+    amisnap_buf_free(&ctx->missed);
     amisnap_repo_writer_free(&rw);
     if (rc < 0)
         amilog_err("AmiSnap: could not %s (error %d)\n", what, rc);
@@ -1874,10 +1887,296 @@ static void log_diff(unsigned diff, uint64_t was, uint64_t is)
     amilog(")\n");
 }
 
+/* --- what is on the disk against a snapshot: for COMPARE and RESTORE DELETE */
+
+#define COMPARE_BUF_LEN 32768
+
+typedef struct {
+    amisnap_base was, is; /* `is` only with AGAINST */
+    amisnap_exclude_list was_rules, is_rules;
+    amisnap_compare_options opts;
+    amisnap_compare cmp;
+    char *source;
+    uint8_t *buf;
+    char path[AMISNAP_SCAN_PATH_BUF_LEN + 256];
+} compare_ctx;
+
+static const char *etype_text(int type)
+{
+    return type == AMISNAP_ETYPE_DIR ? "drawer" : type == AMISNAP_ETYPE_SOFTLINK ? "soft link"
+           : type == AMISNAP_ETYPE_HARDLINK ? "hard link" : "file";
+}
+
+static int compare_report(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is,
+                           unsigned diff)
+{
+    const amisnap_entry_meta *e = is ? is : was;
+    int len = (int)e->path_len;
+    const char *path = (const char *)e->path, *slash = e->type == AMISNAP_ETYPE_DIR ? "/" : "";
+
+    (void)user;
+    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    if (!was || !is) {
+        amilog("%s %.*s%s\n", was ? "Removed: " : "Added:   ", len, path, slash);
+    } else if (diff & AMISNAP_DIFF_TYPE) {
+        amilog("Changed:  %.*s (%s, was a %s)\n", len, path, etype_text(is->type), etype_text(was->type));
+    } else {
+        amilog("%s %.*s%s (", diff & AMISNAP_DIFF_REAL ? "Changed: "
+                              : diff == AMISNAP_DIFF_UNREAD ? "Unread:  " : "Metadata:", len, path, slash);
+        log_diff(diff, was->size, is->size);
+    }
+    return 0;
+}
+
+static int compare_same_content(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is)
+{
+    compare_ctx *ctx = (compare_ctx *)user;
+    amiga_chunk_read_ctx in;
+    int rc;
+
+    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    if (amisnap_join_amiga_path(ctx->source, is->path, is->path_len, ctx->path, sizeof(ctx->path)) != AMISNAP_OK)
+        return AMISNAP_COMPARE_UNREAD;
+    in.fh = Open((STRPTR)ctx->path, MODE_OLDFILE);
+    if (!in.fh) return AMISNAP_COMPARE_UNREAD;
+    rc = amisnap_compare_data(was, ctx->buf, COMPARE_BUF_LEN, amiga_chunk_read, &in);
+    Close(in.fh);
+    return rc < 0 ? AMISNAP_COMPARE_UNREAD : rc;
+}
+
+static int compare_on_entry(void *user, const amisnap_entry_meta *entry)
+{
+    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    return amisnap_compare_entry(&((compare_ctx *)user)->cmp, entry);
+}
+
+static int compare_wants(void *user, const char *path, size_t len)
+{
+    return amisnap_compare_wants(&((compare_ctx *)user)->cmp, (const uint8_t *)path, len);
+}
+
+/* A directory or link the scan couldn't read. One that has just gone is
+ * left to be reported as removed. */
+static int compare_on_unread(void *user, const char *path, size_t len, long ioerr)
+{
+    char why[84];
+
+    if (ioerr == ERROR_OBJECT_NOT_FOUND) return 0;
+    if (ioerr == 0) {
+        amilog("Skipped:  %.*s (a hard link to a drawer, which SNAPSHOT leaves out)\n", (int)len, path);
+        return 0;
+    }
+    amilog("Unread:   %.*s (%s)\n", (int)len, path, fault_text(ioerr, why, sizeof(why)));
+    return amisnap_compare_unread(&((compare_ctx *)user)->cmp, (const uint8_t *)path, len);
+}
+
+/* Opens `id` as one side, and copies its rules. Reports what goes wrong. */
+static int compare_open(amisnap_backend *be, const repo_key_ctx *rk, const char *id, amisnap_base *b,
+                         amisnap_exclude_list *rules, const amisnap_exclude_list **use)
+{
+    int rc = amisnap_base_open(b, be, rk->have ? &rk->sk : NULL, id, NULL);
+
+    if (rc == AMISNAP_OK) {
+        rc = amisnap_manifest_exclude(&b->rec.u.volume, rules);
+        if (rc != AMISNAP_OK) amisnap_base_close(b);
+    }
+    if (rc == AMISNAP_BASE_UNSORTED)
+        amilog_err("AmiSnap: snapshot %s was made by an older AmiSnap and can't be compared\n", id);
+    else if (rc == AMISNAP_ERR_CRITICAL_TAG)
+        amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
+                   "is needed\n", id);
+    else if (rc != AMISNAP_OK)
+        amilog_err("AmiSnap: cannot read snapshot %s (error %d)\n", id, rc);
+    if (rc != AMISNAP_OK) return rc;
+    if (b->rec.u.volume.has_exclude) *use = rules;
+    else amilog("Snapshot %s doesn't record what it left out\n", id);
+    return AMISNAP_OK;
+}
+
+/* --- RESTORE DELETE ------------------------------------------------- */
+
+typedef struct {
+    amisnap_restore_meta_ctx meta; /* first: restore_meta.h's callbacks get this */
+    amisnap_extras extras;
+    unsigned long deleted, not_deleted;
+    unsigned long blocked, unread;
+} restore_ctx;
+
+static int extras_report(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is, unsigned diff)
+{
+    restore_ctx *rctx = (restore_ctx *)user;
+
+    if (!was) return amisnap_extras_add(&rctx->extras, is);
+    /* Restoring into it would write wherever it leads. */
+    if (is && (diff & AMISNAP_DIFF_TYPE) && was->type == AMISNAP_ETYPE_DIR && is->type != AMISNAP_ETYPE_FILE) {
+        amilog("Blocked: %.*s -- a link has that name\n", (int)is->path_len, (const char *)is->path);
+        rctx->blocked++;
+    }
+    return 0;
+}
+
+/* Any answer will do: only what is added matters. */
+static int extras_same_content(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is)
+{
+    (void)user;
+    (void)was;
+    (void)is;
+    return 1;
+}
+
+static void spare_missed(void *user, const uint8_t *path, size_t len)
+{
+    amisnap_extras_spare_below((amisnap_extras *)user, path, len);
+}
+
+/* Finds what is in `dest` but not in the snapshot. Reports what goes wrong,
+ * and returns RETURN_OK or worse; then nothing may be written. */
+static LONG find_extras(amisnap_backend *be, const repo_key_ctx *rk, const char *repo, const char *snapid,
+                         const char *dest, const char *subtree, size_t name_max, int force, restore_ctx *rctx)
+{
+    compare_ctx *ctx;
+    amisnap_scan_visitor visitor;
+    amisnap_scan_caps caps;
+    amisnap_scan_result scan_result;
+    LONG result = RETURN_FAIL;
+    BPTR lock = amisnap_quiet_lock(dest), root;
+    char *vol_root = NULL;
+    int rc, is_open = 0, same;
+
+    amisnap_extras_init(&rctx->extras, name_max);
+    if (!lock) return RETURN_OK; /* nothing there yet */
+    UnLock(lock);
+    if (snapshot_source_repo_overlap(dest, repo)) {
+        amilog_err("AmiSnap: the repository is in DEST, or DEST in the repository: DELETE could delete it "
+                   "-- nothing was written\n");
+        return RETURN_FAIL;
+    }
+
+    ctx = (compare_ctx *)calloc(1, sizeof(*ctx));
+    if (!ctx) {
+        amilog_err("AmiSnap: not enough memory\n");
+        return RETURN_FAIL;
+    }
+    if (compare_open(be, rk, snapid, &ctx->was, &ctx->was_rules, &ctx->opts.was_rules) != AMISNAP_OK) goto done;
+    is_open = 1;
+    vol_root = (char *)calloc(1, ctx->was.rec.u.volume.vol_root_len + 1);
+    if (!vol_root) {
+        amilog_err("AmiSnap: not enough memory\n");
+        goto done;
+    }
+    memcpy(vol_root, ctx->was.rec.u.volume.vol_root, ctx->was.rec.u.volume.vol_root_len);
+
+    ctx->opts.report = extras_report;
+    ctx->opts.same_content = extras_same_content;
+    ctx->opts.user = rctx;
+    ctx->opts.subtree = (const uint8_t *)(subtree ? subtree : "");
+    ctx->opts.subtree_len = subtree ? strlen(subtree) : 0;
+    amisnap_compare_init(&ctx->cmp, &ctx->was, &ctx->opts);
+    visitor.user = ctx;
+    visitor.on_entry = compare_on_entry;
+    visitor.on_dir_failed = compare_on_unread;
+    visitor.on_link_skipped = compare_on_unread;
+    visitor.wants = compare_wants;
+    rc = amisnap_scan_volume(dest, &visitor, ctx->opts.was_rules, &caps, &scan_result);
+    if (rc == AMISNAP_OK) rc = amisnap_compare_finish(&ctx->cmp);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: cannot tell what to delete from \"%s\" (error %d) -- nothing was written\n", dest, rc);
+        goto done;
+    }
+    if (!ctx->opts.was_rules || !ctx->was.has_missed) {
+        amilog_err("AmiSnap: snapshot %s was made by an older AmiSnap and doesn't say what it left out, so "
+                   "DELETE can't tell what is new -- nothing was written\n", snapid);
+        goto done;
+    }
+    rc = amisnap_manifest_missed(ctx->was.missed.data, ctx->was.missed.len, spare_missed, &rctx->extras);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: cannot read snapshot %s (error %d) -- nothing was written\n", snapid, rc);
+        goto done;
+    }
+    rctx->unread = ctx->cmp.unread;
+    if (rctx->extras.has_repo) {
+        amilog_err("AmiSnap: there is a repository in \"%s\" that isn't in the snapshot: DELETE would delete "
+                   "it -- nothing was written\n", dest);
+        goto done;
+    }
+    same = amisnap_same_source((const uint8_t *)vol_root, strlen(vol_root), (const uint8_t *)dest, strlen(dest));
+    if (!same && (root = amisnap_quiet_lock(vol_root)) != 0) {
+        lock = amisnap_quiet_lock(dest);
+        same = lock && SameLock(root, lock) == LOCK_SAME;
+        if (lock) UnLock(lock);
+        UnLock(root);
+    }
+    result = RETURN_OK;
+    if (!same && rctx->extras.count > 0) {
+        amilog_err("AmiSnap: the snapshot is of \"%s\", not of \"%s\"%s\n", vol_root, dest,
+                   force ? "" : ": DELETE there needs FORCE as well");
+        if (!force) result = RETURN_ERROR; /* once the list is out */
+    }
+
+done:
+    if (is_open) amisnap_base_close(&ctx->was);
+    amisnap_exclude_free(&ctx->was_rules);
+    free(vol_root);
+    free(ctx);
+    return result;
+}
+
+/* After amisnap_extras_spare() for every path: says what will go. */
+static void list_extras(const amisnap_extras *x, unsigned long *kept)
+{
+    unsigned long n = 0;
+    uint64_t bytes = 0;
+    size_t i;
+
+    *kept = 0;
+    for (i = 0; i < x->count; i++) {
+        const amisnap_extra *e = x->list[i];
+        const char *slash = e->type == AMISNAP_ETYPE_DIR ? "/" : "";
+
+        if (e->fate == AMISNAP_EXTRA_DELETE) {
+            amilog("Delete: %s%s\n", e->path, slash);
+            n++;
+            bytes += e->size;
+        } else if (e->fate == AMISNAP_EXTRA_KEEP) {
+            amilog("Keep:   %s%s -- not in the snapshot, but it may have been there\n", e->path, slash);
+            (*kept)++;
+        }
+    }
+    amilog("DELETE: %lu files, links and drawers (%lu KB) are not in the snapshot\n", n,
+           (unsigned long)((bytes + 1023) / 1024));
+}
+
+/* restore.h's before_links. */
+static int delete_extras(void *user)
+{
+    restore_ctx *rctx = (restore_ctx *)user;
+    size_t i;
+
+    for (i = rctx->extras.count; i-- > 0;) { /* what is in a drawer goes first */
+        const amisnap_extra *e = rctx->extras.list[i];
+        amisnap_delete_result rc;
+        char why[84];
+        long err;
+
+        if (e->fate != AMISNAP_EXTRA_DELETE) continue;
+        if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+        rc = amisnap_restore_delete(rctx->meta.dest_root, e, &err);
+        if (rc == AMISNAP_DELETE_DONE) {
+            rctx->deleted++;
+            continue;
+        }
+        rctx->not_deleted++;
+        amilog("Not deleted: %s (%s)\n", e->path,
+               rc == AMISNAP_DELETE_CHANGED ? "it has changed meanwhile" : fault_text(err, why, sizeof(why)));
+    }
+    return AMISNAP_OK;
+}
+
 typedef struct {
     amisnap_plan plan;
     const char *dest;
     int url, list;
+    amisnap_extras *extras; /* NULL without DELETE */
     struct FileInfoBlock *fib;
     int have_absent; /* nothing at or below `absent` is there: don't look */
     size_t absent_len;
@@ -1910,6 +2209,8 @@ static int plan_on_entry(void *user, const amisnap_entry_meta *entry)
     amisnap_plan_step step;
 
     if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    if (ctx->extras && amisnap_extras_spare(ctx->extras, entry->path, entry->path_len) != AMISNAP_OK)
+        return AMISNAP_ERR_NOMEM;
     plan_look(ctx, entry->path, entry->path_len, &old);
     step = amisnap_plan_add(&ctx->plan, entry, &old);
 
@@ -1945,8 +2246,10 @@ static unsigned long to_kb(uint64_t bytes)
  * RETURN_WARN if RESTORE can go ahead. `list` is DRYRUN's: name each change.
  * `force`: only what is certain to fail halfway still stops it. */
 static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const char *snapid,
-                          const char *dest, const amisnap_restore_options *opts, int list, int force)
+                          const char *repo, const char *dest, const char *subtree,
+                          const amisnap_restore_options *opts, int list, int force, restore_ctx *with_delete)
 {
+    LONG refused = RETURN_OK;
     plan_ctx *ctx = (plan_ctx *)calloc(1, sizeof(*ctx));
     amisnap_dest_space space;
     const char *problem = NULL;
@@ -1967,6 +2270,14 @@ static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const
     ctx->list = list;
     if (!ctx->url) amisnap_dest_get_space(dest, &space);
     amisnap_plan_init(&ctx->plan, space.block_size, space.name_max);
+    if (with_delete) {
+        ctx->extras = &with_delete->extras;
+        refused = find_extras(repo_be, rk, repo, snapid, dest, subtree, space.name_max, force, with_delete);
+        if (refused == RETURN_FAIL) {
+            result = refused;
+            goto done;
+        }
+    }
 
     /* SUBTREE: the directories above it are made, too. */
     for (i = 0; !ctx->url && opts->subtree_prefix_len > 0 && i < opts->subtree_prefix_len; i++) {
@@ -2004,6 +2315,13 @@ static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const
                (unsigned long)ctx->plan.same_files, (unsigned long)ctx->plan.new_dirs,
                (unsigned long)ctx->plan.links);
     if (ctx->plan.names_cut > 0) result = RETURN_WARN;
+    if (with_delete) {
+        unsigned long kept;
+
+        list_extras(&with_delete->extras, &kept);
+        if (kept > 0 || with_delete->unread > 0) result = RETURN_WARN;
+        ctx->plan.blocked += with_delete->blocked;
+    }
 
     if (ctx->plan.blocked > 0) {
         amilog_err("AmiSnap: names taken by something else: %lu (see above)\n",
@@ -2032,9 +2350,10 @@ static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const
     } else if (problem) {
         result = RETURN_FAIL;
     }
+    if (refused != RETURN_OK) result = RETURN_FAIL;
     if (result == RETURN_FAIL)
         amilog_err("AmiSnap: nothing was written%s\n",
-                   problem && ctx->plan.blocked == 0 ? ". FORCE tries it all the same" : "");
+                   (problem || refused) && ctx->plan.blocked == 0 ? ". FORCE tries it all the same" : "");
     else if (list)
         amilog("Nothing was written (DRYRUN). The contents in the repository were not checked: "
                "ACTION=VERIFY FULL does that\n");
@@ -2046,19 +2365,24 @@ done:
 }
 
 static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
-                         const char *subtree, int dryrun, int force)
+                         const char *subtree, int dryrun, int force, int with_delete)
 {
     LONG planned;
     amisnap_backend repo_be, dest_be;
     char snapid[17];
     amisnap_restore_options opts;
     amisnap_restore_result result;
-    amisnap_restore_meta_ctx meta_ctx;
+    restore_ctx rctx;
+    amisnap_restore_meta_ctx *meta = &rctx.meta;
     repo_key_ctx rk;
     int rc;
 
     if (!repo || !dest) {
         amilog_err("AmiSnap: RESTORE needs REPO=<path> and DEST=<path>\n");
+        return RETURN_ERROR;
+    }
+    if (with_delete && is_url(dest)) {
+        amilog_err("AmiSnap: DELETE doesn't work with a URL as DEST\n");
         return RETURN_ERROR;
     }
 
@@ -2081,8 +2405,8 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         return RETURN_FAIL;
     }
 
-    memset(&meta_ctx, 0, sizeof(meta_ctx));
-    meta_ctx.dest_root = dest;
+    memset(&rctx, 0, sizeof(rctx));
+    meta->dest_root = dest;
 
     memset(&opts, 0, sizeof(opts));
     if (subtree) {
@@ -2097,19 +2421,24 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         opts.unprotect = amisnap_restore_meta_unprotect;
         opts.make_link = restore_make_link;
     }
-    opts.user = &meta_ctx;
+    opts.user = &rctx;
     opts.should_abort = check_ctrl_c;
 
-    planned = restore_plan(&repo_be, &rk, snapid, dest, &opts, dryrun, force);
+    planned = restore_plan(&repo_be, &rk, snapid, repo, dest, subtree, &opts, dryrun, force,
+                           with_delete ? &rctx : NULL);
     if (planned >= RETURN_ERROR || dryrun) {
+        amisnap_extras_free(&rctx.extras);
         amisnap_backend_close(&repo_be);
         return planned;
     }
+
+    if (with_delete) opts.before_links = delete_extras;
 
     /* Not before: it makes DEST. */
     rc = open_backend(dest, &dest_be);
     if (rc != AMISNAP_OK) {
         amilog_err("AmiSnap: cannot open destination \"%s\" (error %d)\n", redact_url_for_log(dest), rc);
+        amisnap_extras_free(&rctx.extras);
         amisnap_backend_close(&repo_be);
         return RETURN_FAIL;
     }
@@ -2118,6 +2447,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
                                    rk.objcomp, snapid, &opts, &result);
     amisnap_backend_close(&repo_be);
     amisnap_backend_close(&dest_be);
+    amisnap_extras_free(&rctx.extras);
 
     if (rc == AMISNAP_ERR_CRITICAL_TAG)
         amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
@@ -2126,6 +2456,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         amilog_err("AmiSnap: restore of %s aborted (error %d) -- %lu dirs, %lu files "
                         "written before the failure\n",
                 snapid, rc, (unsigned long)result.dirs_created, (unsigned long)result.files_written);
+        if (with_delete) amilog_err("AmiSnap: %lu deleted before the failure\n", rctx.deleted);
         return RETURN_FAIL;
     }
 
@@ -2134,22 +2465,24 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
            snapid, (unsigned long)result.dirs_created, (unsigned long)result.files_written,
            (unsigned long)result.bytes_written, (unsigned long)result.links_skipped,
            (unsigned long)result.entries_skipped);
+    if (with_delete)
+        amilog("Deleted: %lu, not deleted: %lu\n", rctx.deleted, rctx.not_deleted);
     if (result.links_made > 0)
         amilog("Links: %lu made, %lu of them as copies\n", (unsigned long)result.links_made,
-               (unsigned long)meta_ctx.links_copied);
+               (unsigned long)meta->links_copied);
     amilog("Metadata: protection %lu/%lu, comment %lu/%lu, date %lu/%lu, owner %lu/%lu ok\n",
-           (unsigned long)meta_ctx.totals.prot_ok,
-           (unsigned long)(meta_ctx.totals.prot_ok + meta_ctx.totals.prot_failed),
-           (unsigned long)meta_ctx.totals.comment_ok,
-           (unsigned long)(meta_ctx.totals.comment_ok + meta_ctx.totals.comment_failed),
-           (unsigned long)meta_ctx.totals.date_ok,
-           (unsigned long)(meta_ctx.totals.date_ok + meta_ctx.totals.date_failed),
-           (unsigned long)meta_ctx.totals.owner_ok,
-           (unsigned long)(meta_ctx.totals.owner_ok + meta_ctx.totals.owner_failed));
+           (unsigned long)meta->totals.prot_ok,
+           (unsigned long)(meta->totals.prot_ok + meta->totals.prot_failed),
+           (unsigned long)meta->totals.comment_ok,
+           (unsigned long)(meta->totals.comment_ok + meta->totals.comment_failed),
+           (unsigned long)meta->totals.date_ok,
+           (unsigned long)(meta->totals.date_ok + meta->totals.date_failed),
+           (unsigned long)meta->totals.owner_ok,
+           (unsigned long)(meta->totals.owner_ok + meta->totals.owner_failed));
 
-    if (planned == RETURN_WARN || is_url(dest) || result.links_skipped > 0 || meta_ctx.links_copied > 0 || meta_ctx.totals.prot_failed > 0 ||
-        meta_ctx.totals.comment_failed > 0 || meta_ctx.totals.date_failed > 0 ||
-        meta_ctx.totals.owner_failed > 0)
+    if (planned == RETURN_WARN || rctx.not_deleted > 0 || is_url(dest) || result.links_skipped > 0 || meta->links_copied > 0 || meta->totals.prot_failed > 0 ||
+        meta->totals.comment_failed > 0 || meta->totals.date_failed > 0 ||
+        meta->totals.owner_failed > 0)
         return RETURN_WARN;
     return RETURN_OK;
 }
@@ -2256,110 +2589,6 @@ static int calibrate_and_wrap(const char *passphrase,
 }
 
 /* --- COMPARE ---------------------------------------------------------- */
-
-#define COMPARE_BUF_LEN 32768
-
-typedef struct {
-    amisnap_base was, is; /* `is` only with AGAINST */
-    amisnap_exclude_list was_rules, is_rules;
-    amisnap_compare_options opts;
-    amisnap_compare cmp;
-    char *source;
-    uint8_t *buf;
-    char path[AMISNAP_SCAN_PATH_BUF_LEN + 256];
-} compare_ctx;
-
-static const char *etype_text(int type)
-{
-    return type == AMISNAP_ETYPE_DIR ? "drawer" : type == AMISNAP_ETYPE_SOFTLINK ? "soft link"
-           : type == AMISNAP_ETYPE_HARDLINK ? "hard link" : "file";
-}
-
-static int compare_report(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is,
-                           unsigned diff)
-{
-    const amisnap_entry_meta *e = is ? is : was;
-    int len = (int)e->path_len;
-    const char *path = (const char *)e->path, *slash = e->type == AMISNAP_ETYPE_DIR ? "/" : "";
-
-    (void)user;
-    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
-    if (!was || !is) {
-        amilog("%s %.*s%s\n", was ? "Removed: " : "Added:   ", len, path, slash);
-    } else if (diff & AMISNAP_DIFF_TYPE) {
-        amilog("Changed:  %.*s (%s, was a %s)\n", len, path, etype_text(is->type), etype_text(was->type));
-    } else {
-        amilog("%s %.*s%s (", diff & AMISNAP_DIFF_REAL ? "Changed: "
-                              : diff == AMISNAP_DIFF_UNREAD ? "Unread:  " : "Metadata:", len, path, slash);
-        log_diff(diff, was->size, is->size);
-    }
-    return 0;
-}
-
-static int compare_same_content(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is)
-{
-    compare_ctx *ctx = (compare_ctx *)user;
-    amiga_chunk_read_ctx in;
-    int rc;
-
-    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
-    if (amisnap_join_amiga_path(ctx->source, is->path, is->path_len, ctx->path, sizeof(ctx->path)) != AMISNAP_OK)
-        return AMISNAP_COMPARE_UNREAD;
-    in.fh = Open((STRPTR)ctx->path, MODE_OLDFILE);
-    if (!in.fh) return AMISNAP_COMPARE_UNREAD;
-    rc = amisnap_compare_data(was, ctx->buf, COMPARE_BUF_LEN, amiga_chunk_read, &in);
-    Close(in.fh);
-    return rc < 0 ? AMISNAP_COMPARE_UNREAD : rc;
-}
-
-static int compare_on_entry(void *user, const amisnap_entry_meta *entry)
-{
-    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
-    return amisnap_compare_entry(&((compare_ctx *)user)->cmp, entry);
-}
-
-static int compare_wants(void *user, const char *path, size_t len)
-{
-    return amisnap_compare_wants(&((compare_ctx *)user)->cmp, (const uint8_t *)path, len);
-}
-
-/* A directory or link the scan couldn't read. One that has just gone is
- * left to be reported as removed. */
-static int compare_on_unread(void *user, const char *path, size_t len, long ioerr)
-{
-    char why[84];
-
-    if (ioerr == ERROR_OBJECT_NOT_FOUND) return 0;
-    if (ioerr == 0) {
-        amilog("Skipped:  %.*s (a hard link to a drawer, which SNAPSHOT leaves out)\n", (int)len, path);
-        return 0;
-    }
-    amilog("Unread:   %.*s (%s)\n", (int)len, path, fault_text(ioerr, why, sizeof(why)));
-    return amisnap_compare_unread(&((compare_ctx *)user)->cmp, (const uint8_t *)path, len);
-}
-
-/* Opens `id` as one side, and copies its rules. Reports what goes wrong. */
-static int compare_open(amisnap_backend *be, const repo_key_ctx *rk, const char *id, amisnap_base *b,
-                         amisnap_exclude_list *rules, const amisnap_exclude_list **use)
-{
-    int rc = amisnap_base_open(b, be, rk->have ? &rk->sk : NULL, id, NULL);
-
-    if (rc == AMISNAP_OK) {
-        rc = amisnap_manifest_exclude(&b->rec.u.volume, rules);
-        if (rc != AMISNAP_OK) amisnap_base_close(b);
-    }
-    if (rc == AMISNAP_BASE_UNSORTED)
-        amilog_err("AmiSnap: snapshot %s was made by an older AmiSnap and can't be compared\n", id);
-    else if (rc == AMISNAP_ERR_CRITICAL_TAG)
-        amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
-                   "is needed\n", id);
-    else if (rc != AMISNAP_OK)
-        amilog_err("AmiSnap: cannot read snapshot %s (error %d)\n", id, rc);
-    if (rc != AMISNAP_OK) return rc;
-    if (b->rec.u.volume.has_exclude) *use = rules;
-    else amilog("Snapshot %s doesn't record what it left out\n", id);
-    return AMISNAP_OK;
-}
 
 static LONG cmd_compare(const char *repo, const char *source, const char *snapid_arg,
                          const char *against, const char *subtree, int full)
@@ -3108,10 +3337,10 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
 
 /* --- dispatch --------------------------------------------------------- */
 
-#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K"
+#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K,DELETE/S"
 enum { ARG_ACTION, ARG_SOURCE, ARG_REPO, ARG_DEST, ARG_SNAPID, ARG_SUBTREE, ARG_COMMENT, ARG_FULL, ARG_LOG,
        ARG_KEEP_LAST, ARG_PARANOID, ARG_PASSPHRASE, ARG_COMPRESS, ARG_TLS13, ARG_TLSINSECURE, ARG_CIPHERS, ARG_EXCLUDE,
-       ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE, ARG_AGAINST,
+       ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE, ARG_AGAINST, ARG_DELETE,
        ARG_COUNT };
 
 /* Second "?" at the ReadArgs() prompt prints this (RDA_ExtHelp,
@@ -3128,7 +3357,8 @@ static const char exthelp[] =
     "  RESTORE    restore a snapshot -- REPO, DEST required; SNAPID\n"
     "             (default latest), SUBTREE optional; DRYRUN only\n"
     "             lists what would change; FORCE goes ahead though\n"
-    "             DEST seems to be too full\n"
+    "             DEST seems to be too full; DELETE deletes what is in\n"
+    "             DEST but not in the snapshot (try DRYRUN first)\n"
     "  COMPARE    list what changed since a snapshot -- REPO required;\n"
     "             SNAPID (default latest), SOURCE (default: where the\n"
     "             snapshot was taken), SUBTREE optional; FULL reads\n"
@@ -3255,7 +3485,7 @@ static int real_main(void *arg)
     } else if (str_ieq(action, "RESTORE")) {
         rc = cmd_restore((const char *)args[ARG_REPO], (const char *)args[ARG_DEST],
                           (const char *)args[ARG_SNAPID], (const char *)args[ARG_SUBTREE],
-                          args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0);
+                          args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0, args[ARG_DELETE] != 0);
     } else if (str_ieq(action, "COMPARE")) {
         rc = cmd_compare((const char *)args[ARG_REPO], (const char *)args[ARG_SOURCE],
                           (const char *)args[ARG_SNAPID], (const char *)args[ARG_AGAINST],

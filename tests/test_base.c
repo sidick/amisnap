@@ -63,7 +63,7 @@ static void bulk_snapshot(amisnap_backend *be, const amisnap_repo_subkeys *sk, i
         snprintf(path, sizeof(path), "file%06d", i);
         put_entry(&rw, path, AMISNAP_ETYPE_FILE, (unsigned)i);
     }
-    TEST_CHECK(amisnap_repo_writer_volume_end(&rw, 10, 0) == AMISNAP_OK);
+    TEST_CHECK(amisnap_repo_writer_volume_end(&rw, 10, 0, NULL) == AMISNAP_OK);
     TEST_CHECK(amisnap_repo_writer_finish(&rw, snapid) == AMISNAP_OK);
     amisnap_repo_writer_free(&rw);
 }

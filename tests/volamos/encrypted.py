@@ -199,6 +199,9 @@ def main():
     if mf.volumes[0][0].get("maxnamelen") != len("deeper.txt"):
         failed.append("caps")
         print("FAIL: volume record %r" % mf.volumes[0][0])
+    if mf.volumes[0][0].get("missed") != []:
+        failed.append("missed")
+        print("FAIL: volume record %r" % mf.volumes[0][0])
     if mf.snap.get("order") != amisnap_reader.ORDER_TREE or paths != ORDER:
         failed.append("order")
         print("FAIL: order %r, entries %r" % (mf.snap.get("order"), paths))

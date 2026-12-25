@@ -227,6 +227,28 @@ EOF
     check_log plan-fits.log "^Restored .*: 3 dirs, 4 files (54 bytes), 0 links skipped"
     check_log plan-fits.log "^Links: 6 made, 0 of them as copies$"
     check_log plan-fits-show.log '^/E/hard type=-4 size=15 -> Restored:Full/D/orig '
+    # RESTORE DELETE: only what is new goes, not what was left out; dates stay.
+    check_log delete-fresh.log "^Deleted: 0, not deleted: 0$"
+    check_log delete-refused.log "DELETE there needs FORCE as well$"
+    check_log delete-refused.log "^AmiSnap: nothing was written"
+    check_log delete-dry.log "^Delete: D/sub/deep$"
+    check_log delete-dry.log "^Keep:   outsidedir/x "
+    check_log delete-dry.log "^Nothing was written (DRYRUN)"
+    check_log delete-before.log "^/D/new type"
+    check_log delete-sub-show.log "^/zz type"
+    check_log delete-sub.log "^Deleted: 3, not deleted: 0$"
+    check_log delete-show.log "^/Skip/x type=-3 size=4 "
+    check_log delete-show.log "^/outsidedir/x type=-3 size=4 "
+    check_log delete-show.log "^/D/ date=1001$"
+    check_log delete-show.log "^/E/ date=1002$"
+    check_log delete-show.log '^/D/orig type=-3 size=15 ->  "the original"$'
+    check_log delete-compare.log "^Compare .*: 2 added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log delete-repo.log "^AmiSnap: the repository is in DEST"
+    check_log delete-other.log "^AmiSnap: nothing was written"
+    if grep -E "^/(zz|D/new|D/sub|E/hard2|E/soft2) " "$HERE/results/delete-show.log"; then
+        echo "FAIL: RESTORE DELETE left what isn't in the snapshot"
+        fail=1
+    fi
     # COMPARE: nothing right after SNAPSHOT and RESTORE, then what `links EDIT` did.
     check_log compare-same.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
     check_log compare-restored.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "

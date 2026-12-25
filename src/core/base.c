@@ -62,9 +62,18 @@ void amisnap_base_close(amisnap_base *b)
 {
     amisnap_repo_manifest_end(&b->m);
     free(b->last);
+    amisnap_buf_free(&b->missed);
     b->last = NULL;
     b->have = 0;
     b->at_end = 1;
+}
+
+/* After every record read. */
+static void keep_missed(amisnap_base *b)
+{
+    if (b->rec.kind != AMISNAP_MREC_CAPS || !b->rec.u.caps.has_missed || b->has_missed) return;
+    b->has_missed = 1;
+    b->error = amisnap_buf_bytes(&b->missed, b->rec.u.caps.body, b->rec.u.caps.body_len);
 }
 
 /* Moves to the next entry of the first volume. */
@@ -80,6 +89,7 @@ static void advance(amisnap_base *b)
         if (rc < 0) b->error = rc;
         if (rc == 0) b->complete = 1;
         if (rc <= 0 || b->rec.kind == AMISNAP_MREC_VOLUME) b->at_end = 1;
+        else keep_missed(b);
         if (b->at_end || b->rec.kind != AMISNAP_MREC_ENTRY) continue;
 
         if (b->last && amisnap_path_cmp(b->last, b->last_len, e->path, e->path_len) >= 0) {
@@ -155,6 +165,7 @@ int amisnap_base_finish(amisnap_base *b)
         rc = amisnap_repo_manifest_next(&b->m, &b->rec);
         if (rc < 0) b->error = rc;
         if (rc == 0) b->complete = 1;
+        if (rc == 1 && !b->at_end) keep_missed(b);
     }
     return b->error;
 }

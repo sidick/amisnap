@@ -109,9 +109,10 @@ int amisnap_manifest_writer_volume(amisnap_manifest_writer *w, const amisnap_vol
 
 /* Optional, after a volume's last entry (REC_VOLEND): its capabilities,
  * which are only known once it has been scanned. Leave
- * amisnap_volume_meta.has_caps 0 when using this. */
+ * amisnap_volume_meta.has_caps 0 when using this. `missed`: VOL_MISSED, each
+ * path followed by a NUL; NULL if not known. */
 int amisnap_manifest_writer_volume_end(amisnap_manifest_writer *w, uint16_t maxnamelen,
-                                        uint16_t caps_flags);
+                                        uint16_t caps_flags, const amisnap_buf *missed);
 
 /* Wraps meta.h's REC_ENTRY codec; same error contract as
  * amisnap_meta_encode_entry (AMISNAP_ERR_TOO_LONG on an oversized
@@ -188,9 +189,18 @@ typedef struct {
         amisnap_snap_meta snap;
         amisnap_volume_meta volume;
         amisnap_entry_meta entry;
-        struct { uint16_t maxnamelen, flags; } caps;
+        struct {
+            uint16_t maxnamelen, flags;
+            int has_missed;
+            const uint8_t *body; /* for amisnap_manifest_missed() */
+            size_t body_len;
+        } caps;
     } u;
 } amisnap_manifest_record;
+
+/* Calls `visit` for each VOL_MISSED of a record's caps.body. */
+int amisnap_manifest_missed(const uint8_t *body, size_t len,
+                             void (*visit)(void *user, const uint8_t *path, size_t path_len), void *user);
 
 /* Fills `dst` with `want` bytes, fewer only at the end. */
 typedef int (*amisnap_manifest_read_fn)(void *user, void *dst, size_t want, size_t *got);
