@@ -39,6 +39,7 @@ AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
 READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
 MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
+TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
 
 if [ ! -e "$KICK" ]; then
     echo "SKIP: no Kickstart ROM at $KICK (see nondistribution/README.md) -- not an asset CI has"
@@ -49,6 +50,7 @@ command -v "$COPPERLINE" >/dev/null || { echo "FAIL: $COPPERLINE not found" >&2;
 [ -e "$STAGE_BIN" ] || { echo "FAIL: missing $STAGE_BIN (run: make copperline-fixtures)" >&2; exit 2; }
 [ -e "$READBACK_BIN" ] || { echo "FAIL: missing $READBACK_BIN (run: make copperline-fixtures)" >&2; exit 2; }
 [ -e "$MODIFY_BIN" ] || { echo "FAIL: missing $MODIFY_BIN (run: make copperline-fixtures)" >&2; exit 2; }
+[ -e "$TROUBLE_BIN" ] || { echo "FAIL: missing $TROUBLE_BIN (run: make copperline-fixtures)" >&2; exit 2; }
 
 echo "ROM: $KICK"
 
@@ -64,6 +66,7 @@ cp "$AMISNAP_BIN" "$HERE/boot/C/AmiSnap"
 cp "$STAGE_BIN" "$HERE/boot/C/stage"
 cp "$READBACK_BIN" "$HERE/boot/C/readback"
 cp "$MODIFY_BIN" "$HERE/boot/C/modify"
+cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
 
 # --- boot windowless; --benchmark-until runs with no window until the
 # given emulated time, then exits (amiauth/copperline-bridgeboard-plugin's
@@ -116,6 +119,14 @@ check_log snapshot3.log "^Snapshot .*(2 unchanged, 0 failed)"
 # write cleared root.txt's archive bit, and that run must leave it clear:
 # if it set the bit, snapshot3 above would report 3 unchanged, not 2. --
 check_log snapshot-noarc.log "^Snapshot .*(0 unchanged, 0 failed)"
+# --- fixture/trouble.c puts the clock behind the newest snapshot. The
+# next one must still sort last: RESTORE below picks it. (The locks that
+# fixture also takes do nothing on HOSTFS -- run-ffs.sh checks those.)
+check_log trouble.log "^trouble: renamed=1 "
+check_log snapshot-trouble.log "^Snapshot 0000ffff00000001: .*0 failed)"
+check_log snapshot-trouble.log "^Warning: the clock is behind the newest snapshot"
+check_log restore.log "^Restored 0000ffff00000001:"
+check_log snapshot.log "^Warning: the clock is not set"
 check_log list.log " entries"
 check_log verify.log "^Verify .*0 missing, 0 corrupt$"
 check_log restore.log "^Restored "

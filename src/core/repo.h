@@ -192,14 +192,16 @@ int amisnap_repo_writer_file_chunked(amisnap_repo_writer *rw, amisnap_entry_meta
  * directly to the manifest writer. */
 int amisnap_repo_writer_entry(amisnap_repo_writer *rw, const amisnap_entry_meta *entry);
 
+/* Encodes a DateStamp as a snapid (format.md "<snapid>"). */
+void amisnap_repo_snapid_encode(uint32_t days, uint16_t mins, uint16_t ticks, char out[17]);
+
 /* Commits: finishes the manifest (REC_END + self-hash, per manifest.h),
  * derives the snapshot id from the creation DateStamp passed to
  * amisnap_repo_writer_snap() (format.md "<snapid>": days:u32.mins:u16.
  * ticks:u16 as 16 lower-case hex characters), and writes it to
- * snapshots/<snapid>.mf. On an id collision (an existing snapshot at
- * that exact id -- two snapshots in the same tick) increments ticks
- * until a free id is found, matching format.md's stated collision
- * policy. Copies the committed id into snapid_out (a 17-byte buffer:
+ * snapshots/<snapid>.mf. If that id is not greater than every existing
+ * one (same tick, or the clock went backwards) uses the id just after
+ * the greatest, so ids always sort in commit order (format.md). Copies the committed id into snapid_out (a 17-byte buffer:
  * 16 hex characters + NUL). Returns AMISNAP_ERR_MISSING_FIELD if
  * amisnap_repo_writer_snap() was never called, or propagates any
  * writer/backend error. */

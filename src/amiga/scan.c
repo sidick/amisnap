@@ -202,8 +202,10 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
         }
 
         child_lock = Lock((STRPTR)lock_path, ACCESS_READ);
-        free(lock_path);
         if (!child_lock) {
+            LONG err = IoErr();
+
+            free(lock_path);
             /* The directory existed moments ago (this parent's own
              * ExAll() just listed it) and its own metadata is already
              * emitted above -- a Lock() failure here is a real-world
@@ -211,8 +213,11 @@ static int process_entry(const char *root_path, struct ExAllData *ead, LONG type
              * dropping out), not a reason to abort everything else
              * still to be scanned. Skipped, counted, never silent. */
             result->dirs_failed++;
-            return 0;
+            return visitor->on_dir_failed
+                       ? visitor->on_dir_failed(visitor->user, path_buf, child_len, err)
+                       : 0;
         }
+        free(lock_path);
 
         abort_rc = scan_dir(root_path, child_lock, path_buf, child_len, type, visitor, exclude, caps,
                              result);

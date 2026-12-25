@@ -7,7 +7,22 @@
 
 typedef struct {
     amisnap_index *idx;
+    size_t volumes;
 } build_ctx;
+
+static int on_volume_cb(void *user, const amisnap_volume_meta *vol)
+{
+    build_ctx *bc = (build_ctx *)user;
+
+    if (bc->volumes++ == 0) {
+        bc->idx->vol_root = vol->vol_root;
+        bc->idx->vol_root_len = vol->vol_root_len;
+    } else {
+        bc->idx->vol_root = NULL;
+        bc->idx->vol_root_len = 0;
+    }
+    return 0;
+}
 
 static int on_entry_cb(void *user, const amisnap_entry_meta *entry)
 {
@@ -68,8 +83,10 @@ int amisnap_index_build(const uint8_t *manifest_data, size_t manifest_len, amisn
     if (rc != AMISNAP_OK) return rc;
 
     bc.idx = out;
+    bc.volumes = 0;
     memset(&v, 0, sizeof(v));
     v.user = &bc;
+    v.on_volume = on_volume_cb;
     v.on_entry = on_entry_cb;
 
     rc = amisnap_manifest_decode(out->raw.data, out->raw.len, &v);
@@ -95,6 +112,8 @@ void amisnap_index_free(amisnap_index *idx)
     amisnap_buf_free(&idx->raw);
     idx->entries = NULL;
     idx->count = idx->cap = 0;
+    idx->vol_root = NULL;
+    idx->vol_root_len = 0;
 }
 
 const amisnap_entry_meta *amisnap_index_lookup(const amisnap_index *idx,
@@ -117,6 +136,39 @@ const amisnap_entry_meta *amisnap_index_lookup(const amisnap_index *idx,
         else hi = mid;
     }
     return NULL;
+}
+
+static int is_below(const amisnap_entry_meta *e, const uint8_t *dir, size_t dir_len)
+{
+    if (dir_len == 0) return e->path_len > 0;
+    return e->path_len > dir_len && e->path[dir_len] == '/' && memcmp(e->path, dir, dir_len) == 0;
+}
+
+size_t amisnap_index_subtree(const amisnap_index *idx, const uint8_t *dir, size_t dir_len,
+                              size_t *first)
+{
+    size_t lo = 0, hi = idx->count, n = 0;
+
+    /* First entry whose path sorts after "<dir>/". Comparing against
+     * dir plus a separator matters: "Sub.info" sorts between "Sub" and
+     * "Sub/x". */
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const amisnap_entry_meta *e = &idx->entries[mid];
+        size_t m = e->path_len < dir_len ? e->path_len : dir_len;
+        int c = m ? memcmp(e->path, dir, m) : 0;
+
+        if (c == 0) {
+            if (e->path_len <= dir_len) c = -1;
+            else if (dir_len == 0) c = 1;
+            else c = e->path[dir_len] < '/' ? -1 : 1;
+        }
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    *first = lo;
+    while (lo + n < idx->count && is_below(&idx->entries[lo + n], dir, dir_len)) n++;
+    return n;
 }
 
 int amisnap_index_unchanged(const amisnap_entry_meta *last, const amisnap_entry_meta *current)

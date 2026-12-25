@@ -85,6 +85,17 @@ assign, or subdirectory) inside `REPO=` (see
   again on every `SNAPSHOT` call where it matters, since there is
   nothing in the repository recording that a past run used it.
 
+**Files that can't be read** (locked by another program, a disk error)
+are named in the output, and the previous snapshot's copy is carried
+into the new one, so `PRUNE` can't delete the last good version. This
+needs the previous snapshot in the repository to be of the same
+`SOURCE=`; otherwise the file is named as not in this snapshot. Either
+way the return code is 5 (`WARN`).
+
+**A clock that isn't set**, or is behind the newest snapshot, gets a
+warning. The snapshot is still good and still counts as the newest for
+`RESTORE` and `PRUNE`; only its recorded date is wrong.
+
 The summary line reports dirs/files seen, how many files were unchanged
 (reused without reading), how many failed to read, how many soft/hard
 links were skipped (link restoration isn't implemented yet -- see

@@ -31,6 +31,8 @@ BENCH=${BENCH:-60}
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
 READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
+MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
+TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
 
 # xdftool's own `format` command needs a separate invocation from `create`
 # -- chaining them in one `xdftool img.adf create format ...` call left the
@@ -62,6 +64,8 @@ fi
 [ -e "$AMISNAP_BIN" ] || { echo "FAIL: missing $AMISNAP_BIN (run: make m68k)" >&2; exit 2; }
 [ -e "$STAGE_BIN" ] || { echo "FAIL: missing $STAGE_BIN (run: make copperline-fixtures)" >&2; exit 2; }
 [ -e "$READBACK_BIN" ] || { echo "FAIL: missing $READBACK_BIN (run: make copperline-fixtures)" >&2; exit 2; }
+[ -e "$MODIFY_BIN" ] || { echo "FAIL: missing $MODIFY_BIN (run: make copperline-fixtures)" >&2; exit 2; }
+[ -e "$TROUBLE_BIN" ] || { echo "FAIL: missing $TROUBLE_BIN (run: make copperline-fixtures)" >&2; exit 2; }
 
 echo "ROM: $KICK"
 
@@ -69,6 +73,8 @@ mkdir -p "$HERE/boot/C" "$HERE/boot/S"
 cp "$AMISNAP_BIN" "$HERE/boot/C/AmiSnap"
 cp "$STAGE_BIN" "$HERE/boot/C/stage"
 cp "$READBACK_BIN" "$HERE/boot/C/readback"
+cp "$MODIFY_BIN" "$HERE/boot/C/modify"
+cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
 
 FFS_WORK="$HERE/ffs"
 rm -rf "$FFS_WORK"
@@ -174,9 +180,18 @@ EOF
 
     check_log stage.log "^stage: done$"
     check_log snapshot.log "^Snapshot "
+    # --- a locked file and a locked directory (fixture/trouble.c) must be
+    # kept from the previous snapshot, by name. RESTORE uses this very
+    # snapshot, so the content checks below prove the copies are real.
+    check_log trouble.log "^trouble: renamed=1 file=1 dir=1$"
+    check_log trouble.log "^trouble: rc=5$"
+    check_log snapshot-trouble.log "^Snapshot 0000ffff00000001: .*(0 unchanged, 1 failed)"
+    check_log snapshot-trouble.log '^Cannot back up "root.txt" (.*keeping the previous'
+    check_log snapshot-trouble.log '^Cannot read directory "Sub" (.*keeping 2 entries'
+    check_log snapshot-trouble.log "^Kept 3 entries"
     check_log list.log " entries"
     check_log verify.log "^Verify .*0 missing, 0 corrupt$"
-    check_log restore.log "^Restored "
+    check_log restore.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
     check_log readback.log "^readback: end$"
 
     # --- content fidelity: extract the restored floppy back to the host via

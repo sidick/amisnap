@@ -30,6 +30,8 @@ typedef struct {
     amisnap_buf raw;             /* owned copy of the manifest bytes entries' path/comment/link borrow into */
     amisnap_entry_meta *entries; /* owned array; each entry's .content is also an owned copy (manifest.h's decode scratch is reused across entries and cannot be borrowed past one callback) */
     size_t count, cap;
+    const uint8_t *vol_root;     /* the snapshot's VOL_ROOT, borrowed into raw; NULL unless it has exactly one volume */
+    size_t vol_root_len;
 } amisnap_index;
 
 /* Decodes `manifest_data`/`manifest_len` (format.md manifest bytes,
@@ -54,6 +56,12 @@ void amisnap_index_free(amisnap_index *idx);
  * all. Returns NULL if no entry with this exact path exists. */
 const amisnap_entry_meta *amisnap_index_lookup(const amisnap_index *idx,
                                                  const uint8_t *path, size_t path_len);
+
+/* The entries strictly below directory `dir` ("" = all but the root):
+ * they are contiguous in path order, parents before their contents.
+ * Returns how many, with *first set to the first one's position. */
+size_t amisnap_index_subtree(const amisnap_index *idx, const uint8_t *dir, size_t dir_len,
+                              size_t *first);
 
 /* The change-detection policy: is `current` (freshly scanned) the
  * same as `last` (the index's record for that same path -- callers

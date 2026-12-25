@@ -109,10 +109,12 @@ objects/<hh>/<hex64>             content objects, by BLAKE2s-256 hex
 
 `<snapid>` is 16 lower-case hex characters: the snapshot's creation
 `DateStamp` packed as `days:u32 . mins:u16 . ticks:u16`, so
-lexicographic order is chronological order. If that exact id already
-exists (two snapshots in the same tick), the writer increments ticks
-until free — ids are identifiers, not authoritative times; the
-authoritative creation time is inside the manifest.
+lexicographic order is commit order. If that id is not greater than
+every snapid already in the repository (two snapshots in the same tick,
+or a clock that was reset), the writer MUST use the greatest existing
+snapid plus one, taken as a 64-bit number, instead — "latest" and
+retention go by this order. Ids are identifiers, not authoritative
+times; the creation time the clock gave is inside the manifest.
 
 ## Repository header (`amisnap.repo`)
 
@@ -255,6 +257,12 @@ effort".
 
 Backends MUST provide atomic-on-success finalize (POSIX/AmigaDOS
 rename; S3: a single PUT of the full manifest serves as both steps).
+
+A file or directory that exists but cannot be read SHOULD keep its
+entries from the previous snapshot of the same VOL_ROOT, copied whole
+(old metadata, old content refs), rather than be left out: retention
+could otherwise delete the last good copy. Such an entry is not marked;
+readers treat it like any other.
 
 ## Prune (normative for writers)
 

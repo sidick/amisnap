@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <dos/datetime.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/rdargs.h>
@@ -621,7 +622,10 @@ typedef struct {
     int no_archive_bit; /* NOARCHIVEBIT: skip mark_backed_up() -- every file is always
                            * re-read+hashed next run, never the fast path, by the user's
                            * own choice (see cmd_snapshot's own TEMPLATE help text) */
-    size_t files_ok, files_failed, files_unchanged, files_paranoid_mismatch;
+    const amisnap_exclude_list *exclude; /* NULL if none */
+    int may_keep; /* prev_index is of this same SOURCE, so its entries may stand in
+                   * for files that can't be read now */
+    size_t files_ok, files_failed, files_unchanged, files_paranoid_mismatch, entries_kept;
 } snapshot_ctx;
 
 /* Sets the archive bit on the just-backed-up source file (best-effort,
@@ -670,6 +674,81 @@ static int amiga_chunk_read(void *ctx_v, void *buf, size_t want, size_t *got)
     return AMISNAP_OK;
 }
 
+/* A file that can't be backed up now is not a file that is gone. Leaving
+ * it out of the snapshot would let retention delete the last good copy,
+ * so its entry from the previous snapshot is carried over whole: old
+ * metadata with old content, a version that really existed. Always
+ * logged by name.
+ *
+ * `ioerr` is the AmigaDOS error, or 0 with `rc` an AMISNAP_ERR_*. The one
+ * case not carried over is ERROR_OBJECT_NOT_FOUND: that file was deleted
+ * after the scan listed it, so it really is gone. */
+static int snapshot_file_failed(snapshot_ctx *ctx, const amisnap_entry_meta *entry,
+                                 const amisnap_entry_meta *prev, LONG ioerr, int rc)
+{
+    char why[84];
+    int keep = ctx->may_keep && prev && prev->type == AMISNAP_ETYPE_FILE &&
+               ioerr != ERROR_OBJECT_NOT_FOUND;
+
+    ctx->files_failed++;
+    if (!ioerr || !Fault(ioerr, NULL, (STRPTR)why, sizeof(why)))
+        snprintf(why, sizeof(why), "error %ld", ioerr ? (long)ioerr : (long)rc);
+    amilog("Cannot back up \"%.*s\" (%s) -- %s\n", (int)entry->path_len,
+           (const char *)entry->path, why,
+           keep ? "keeping the previous snapshot's copy" : "not in this snapshot");
+    if (!keep)
+        return 0;
+    ctx->entries_kept++;
+    return amisnap_repo_writer_entry(ctx->rw, prev);
+}
+
+/* Is `path`, or any directory on the way to it below the first `from`
+ * bytes, excluded? The scan applies EXCLUDE= as it descends; carried-over
+ * entries skip the scan, and the list may be newer than they are. */
+static int is_excluded_below(const amisnap_exclude_list *ex, const char *path, size_t len,
+                              size_t from, int is_dir)
+{
+    size_t i;
+
+    if (!ex)
+        return 0;
+    for (i = from + 1; i < len; i++)
+        if (path[i] == '/' && amisnap_exclude_match(ex, path, i, 1))
+            return 1;
+    return amisnap_exclude_match(ex, path, len, is_dir);
+}
+
+/* scan.h's on_dir_failed: same policy as snapshot_file_failed(), for
+ * everything below a directory that can't be opened. */
+static int snapshot_on_dir_failed(void *user, const char *path, size_t path_len, long ioerr)
+{
+    snapshot_ctx *ctx = (snapshot_ctx *)user;
+    char why[84];
+    size_t first = 0, n = 0, i, kept = 0;
+
+    if (ctx->may_keep && ioerr != ERROR_OBJECT_NOT_FOUND)
+        n = amisnap_index_subtree(ctx->prev_index, (const uint8_t *)path, path_len, &first);
+    for (i = first; i < first + n; i++) {
+        const amisnap_entry_meta *e = &ctx->prev_index->entries[i];
+        int rc;
+
+        if (is_excluded_below(ctx->exclude, (const char *)e->path, e->path_len, path_len,
+                              e->type == AMISNAP_ETYPE_DIR))
+            continue;
+        rc = amisnap_repo_writer_entry(ctx->rw, e);
+        if (rc != AMISNAP_OK)
+            return rc;
+        kept++;
+    }
+    ctx->entries_kept += kept;
+
+    if (!Fault(ioerr, NULL, (STRPTR)why, sizeof(why)))
+        snprintf(why, sizeof(why), "error %ld", ioerr);
+    amilog("Cannot read directory \"%.*s\" (%s) -- keeping %lu entries from the previous "
+           "snapshot\n", (int)path_len, path, why, (unsigned long)kept);
+    return 0;
+}
+
 static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
 {
     snapshot_ctx *ctx = (snapshot_ctx *)user;
@@ -714,28 +793,28 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
          * reuse its content refs verbatim without touching the file at
          * all. No mark_backed_up(): index_unchanged() requires the
          * archive bit to be set already. */
-        if (!ctx->paranoid && prev && amisnap_index_unchanged(prev, &e)) {
+        if (!ctx->paranoid && !ctx->no_archive_bit && prev && amisnap_index_unchanged(prev, &e)) {
             e.content = prev->content;
             e.content_count = prev->content_count;
             rc = amisnap_repo_writer_entry(ctx->rw, &e);
-            if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+            if (rc != AMISNAP_OK) return rc;
             ctx->files_ok++;
             ctx->files_unchanged++;
             return 0;
         }
 
         rc = amisnap_join_amiga_path(ctx->source_root, entry->path, entry->path_len, path, sizeof(path));
-        if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+        if (rc != AMISNAP_OK) return snapshot_file_failed(ctx, entry, prev, 0, rc);
 
         fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
-        if (!fib) { ctx->files_failed++; return 0; }
+        if (!fib) return snapshot_file_failed(ctx, entry, prev, ERROR_NO_FREE_STORE, 0);
 
         lock = Lock((STRPTR)path, ACCESS_READ);
         if (!lock || !Examine(lock, fib)) {
+            LONG err = IoErr();
             if (lock) UnLock(lock);
             FreeDosObject(DOS_FIB, fib);
-            ctx->files_failed++;
-            return 0;
+            return snapshot_file_failed(ctx, entry, prev, err, 0);
         }
         size = fib->fib_Size;
         UnLock(lock);
@@ -766,7 +845,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
         e.has_size = 1;
         e.size = (uint64_t)(uint32_t)size;
 
-        unchanged = prev && amisnap_index_unchanged(prev, &e);
+        unchanged = !ctx->no_archive_bit && prev && amisnap_index_unchanged(prev, &e);
 
         /* Files over the chunk threshold never get malloc'd whole --
          * a real Amiga's RAM budget can't always afford it -- so they
@@ -783,7 +862,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
                 e.content = prev->content;
                 e.content_count = prev->content_count;
                 rc = amisnap_repo_writer_entry(ctx->rw, &e);
-                if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+                if (rc != AMISNAP_OK) return rc;
                 ctx->files_ok++;
                 ctx->files_unchanged++;
                 if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
@@ -793,13 +872,13 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
             {
                 amiga_chunk_read_ctx cctx;
                 cctx.fh = Open((STRPTR)path, MODE_OLDFILE);
-                if (!cctx.fh) { ctx->files_failed++; return 0; }
+                if (!cctx.fh) return snapshot_file_failed(ctx, entry, prev, IoErr(), 0);
                 rc = amisnap_repo_writer_file_chunked(ctx->rw, &e, (uint64_t)size,
                                                        AMISNAP_DEFAULT_CHUNK_SIZE,
                                                        amiga_chunk_read, &cctx);
                 Close(cctx.fh);
             }
-            if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+            if (rc != AMISNAP_OK) return snapshot_file_failed(ctx, entry, prev, 0, rc);
             ctx->files_ok++;
             if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
             return 0;
@@ -811,19 +890,27 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
          * trusting it (docs/proposal.md: "Optional paranoid mode adds
          * xxHash32 verification of allegedly-unchanged files"). */
         if (size > 0) {
-            LONG got = 0;
+            LONG got = 0, err = 0;
             data = (uint8_t *)malloc((size_t)size);
-            if (!data) { ctx->files_failed++; return 0; }
+            if (!data) return snapshot_file_failed(ctx, entry, prev, ERROR_NO_FREE_STORE, 0);
 
             fh = Open((STRPTR)path, MODE_OLDFILE);
-            if (!fh) { free(data); ctx->files_failed++; return 0; }
+            if (!fh) {
+                err = IoErr();
+                free(data);
+                return snapshot_file_failed(ctx, entry, prev, err, 0);
+            }
             while (got < size) {
                 LONG n = Read(fh, data + got, size - got);
+                if (n < 0) err = IoErr();
                 if (n <= 0) break;
                 got += n;
             }
             Close(fh);
-            if (got != size) { free(data); ctx->files_failed++; return 0; }
+            if (got != size) {
+                free(data);
+                return snapshot_file_failed(ctx, entry, prev, err, AMISNAP_ERR_IO);
+            }
         }
 
         if (unchanged) {
@@ -844,7 +931,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
                 e.has_xhash = 1;
                 e.xhash = prev->xhash;
                 rc = amisnap_repo_writer_entry(ctx->rw, &e);
-                if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+                if (rc != AMISNAP_OK) return rc;
                 ctx->files_ok++;
                 ctx->files_unchanged++;
                 if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
@@ -860,7 +947,7 @@ static int snapshot_on_entry(void *user, const amisnap_entry_meta *entry)
 
         rc = amisnap_repo_writer_file(ctx->rw, &e, data, (size_t)(size > 0 ? size : 0));
         free(data);
-        if (rc != AMISNAP_OK) { ctx->files_failed++; return 0; }
+        if (rc != AMISNAP_OK) return snapshot_file_failed(ctx, entry, prev, 0, rc);
         ctx->files_ok++;
         if (!ctx->no_archive_bit) mark_backed_up(path, e.prot);
         return 0;
@@ -1047,6 +1134,35 @@ static int parse_compress_arg(const char *word, int allow_none)
     return -1;
 }
 
+static int same_source(const char *source, const uint8_t *root, size_t root_len)
+{
+    char buf[256];
+
+    if (root_len >= sizeof(buf))
+        return 0;
+    memcpy(buf, root, root_len);
+    buf[root_len] = '\0';
+    return str_ieq(source, buf);
+}
+
+/* AmiSnap did not exist before 2026, so an earlier date is a clock that
+ * was never set (no battery-backed clock, or a dead battery). */
+#define DAYS_TO_2026 17532
+
+/* Only a warning: the snapshot is good and repo.c still orders it last. */
+static void warn_clock(const struct DateStamp *now, const char *what)
+{
+    struct DateTime dt;
+    char day[LEN_DATSTRING] = "?";
+
+    memset(&dt, 0, sizeof(dt));
+    dt.dat_Stamp = *now;
+    dt.dat_Format = FORMAT_DOS;
+    dt.dat_StrDate = (STRPTR)day;
+    DateToStr(&dt);
+    amilog("Warning: the clock %s (it says %s) -- this snapshot's date will be wrong\n", what, day);
+}
+
 static LONG cmd_snapshot(const char *source, const char *repo, const char *comment, int paranoid,
                           const char *exclude_path, const char *compress_arg, int no_archive_bit)
 {
@@ -1132,6 +1248,7 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
      * implementation-plan.md's CLI wiring entry for the trade-off. */
     caps_visitor.user = NULL;
     caps_visitor.on_entry = caps_only_on_entry;
+    caps_visitor.on_dir_failed = NULL;
     rc = amisnap_scan_volume(source, &caps_visitor, have_exclude ? &exclude : NULL, &caps,
                               &caps_pass_result);
     if (rc != AMISNAP_OK) {
@@ -1216,16 +1333,21 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
      * it -- losing the speed-up is not the same class of problem as
      * losing data (principle 1 is about the latter).
      *
-     * Skipped entirely under NOARCHIVEBIT: without the archive bit
-     * ever getting set, amisnap_index_unchanged() can never match
-     * (index.c's own gate), so loading and decoding the previous
-     * manifest here would just be real work -- on real Amiga
-     * hardware, not free -- for zero possible benefit. */
-    if (!no_archive_bit) {
+     * Loaded under NOARCHIVEBIT too: that run re-reads every file, but
+     * still needs the previous entries for the ones it can't read. */
+    if (now.ds_Days < DAYS_TO_2026)
+        warn_clock(&now, "is not set");
+    {
         char prev_snapid[17];
         int prc = resolve_snapid(&be, NULL, prev_snapid);
         if (prc == AMISNAP_OK) {
             amisnap_buf prev_mf;
+            char now_snapid[17];
+
+            amisnap_repo_snapid_encode((uint32_t)now.ds_Days, (uint16_t)now.ds_Minute,
+                                       (uint16_t)now.ds_Tick, now_snapid);
+            if (strcmp(now_snapid, prev_snapid) < 0)
+                warn_clock(&now, "is behind the newest snapshot");
             prc = fetch_and_open_manifest(&be, &rk, prev_snapid, &prev_mf);
             if (prc == AMISNAP_OK) {
                 prc = amisnap_index_build(prev_mf.data, prev_mf.len, &prev_index);
@@ -1248,12 +1370,17 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     ctx.prev_index = have_prev_index ? &prev_index : NULL;
     ctx.paranoid = paranoid;
     ctx.no_archive_bit = no_archive_bit;
+    ctx.exclude = have_exclude ? &exclude : NULL;
+    ctx.may_keep = have_prev_index && prev_index.vol_root &&
+                   same_source(source, prev_index.vol_root, prev_index.vol_root_len);
+    ctx.entries_kept = 0;
     ctx.files_ok = 0;
     ctx.files_failed = 0;
     ctx.files_unchanged = 0;
     ctx.files_paranoid_mismatch = 0;
     real_visitor.user = &ctx;
     real_visitor.on_entry = snapshot_on_entry;
+    real_visitor.on_dir_failed = snapshot_on_dir_failed;
     rc = amisnap_scan_volume(source, &real_visitor, have_exclude ? &exclude : NULL, &caps,
                               &real_result);
     if (have_prev_index) amisnap_index_free(&prev_index);
@@ -1277,11 +1404,14 @@ static LONG cmd_snapshot(const char *source, const char *repo, const char *comme
     }
 
     amilog("Snapshot %s: %lu dirs, %lu files (%lu unchanged, %lu failed), %lu links skipped, "
-           "%lu dirs and %lu files excluded, %lu dirs failed (vanished mid-scan)\n",
+           "%lu dirs and %lu files excluded, %lu dirs failed (could not be read)\n",
            snapid, (unsigned long)real_result.dirs_seen, (unsigned long)ctx.files_ok,
            (unsigned long)ctx.files_unchanged, (unsigned long)ctx.files_failed,
            (unsigned long)real_result.links_skipped, (unsigned long)real_result.dirs_excluded,
            (unsigned long)real_result.files_excluded, (unsigned long)real_result.dirs_failed);
+    if (ctx.entries_kept > 0)
+        amilog("Kept %lu entries from the previous snapshot for files that could not be read\n",
+               (unsigned long)ctx.entries_kept);
     if (paranoid)
         amilog("Paranoid verify: %lu file(s) claimed unchanged by metadata but failed the "
                    "xxHash32 re-check and were re-read in full\n",
@@ -2276,6 +2406,7 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
         memset(&visitor, 0, sizeof(visitor));
         visitor.user = &ctx;
         visitor.on_entry = benchmark_sample_on_entry;
+        visitor.on_dir_failed = NULL;
         memset(&caps, 0, sizeof(caps));
         rc = amisnap_scan_volume(source, &visitor, NULL, &caps, &result);
         if (rc < 0) {

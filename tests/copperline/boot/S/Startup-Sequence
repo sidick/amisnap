@@ -4,6 +4,7 @@ AmiSnap ACTION=SNAPSHOT SOURCE=Source: REPO=Repo: LOG=Results:snapshot2.log
 modify
 AmiSnap ACTION=SNAPSHOT SOURCE=Source: REPO=Repo: NOARCHIVEBIT LOG=Results:snapshot-noarc.log
 AmiSnap ACTION=SNAPSHOT SOURCE=Source: REPO=Repo: LOG=Results:snapshot3.log
+trouble AmiSnap ACTION=SNAPSHOT SOURCE=Source: REPO=Repo: LOG=Results:snapshot-trouble.log
 AmiSnap ACTION=LIST REPO=Repo: LOG=Results:list.log
 AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored: LOG=Results:restore.log

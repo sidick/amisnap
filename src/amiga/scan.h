@@ -82,6 +82,10 @@ typedef struct {
 typedef struct {
     void *user;
     int (*on_entry)(void *user, const amisnap_entry_meta *entry);
+    /* Optional (may be NULL): the contents of the directory at `path`,
+     * already emitted via on_entry, could not be read; `ioerr` is why.
+     * Counted in dirs_failed either way. */
+    int (*on_dir_failed)(void *user, const char *path, size_t path_len, long ioerr);
 } amisnap_scan_visitor;
 
 /* Scans the tree rooted at `root_path` (a real AmigaDOS path, e.g.

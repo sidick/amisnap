@@ -359,6 +359,25 @@ failing in CI since the volamos migration above; `:2` fixes that.
   takes the size from `ExAll()` and no longer locks, examines or
   re-protects an unchanged file: 2132 ticks (~42s).
 
+### Unreadable files and wrong clocks (2026-12-25)
+
+**Done (2026-12-25)**, both prompted by reading AmiBackup
+(https://github.com/ChuckyGang/AmiBackup), which handles both.
+
+- **An unreadable file keeps its previous entry.** It used to be counted
+  as failed and left out, unnamed, so retention could delete the last
+  good copy. Only done when the previous snapshot has the same VOL_ROOT:
+  the "previous" one is just the newest in the repository, and another
+  volume's `S/Startup-Sequence` must never stand in for this one's. A
+  file that is gone (ERROR_OBJECT_NOT_FOUND) is not kept.
+- **Snapids are always greater than every existing one.** They come from
+  the clock, so a clock reset to 1978 made the new snapshot sort oldest:
+  RESTORE ignored it and `PRUNE KEEP_LAST` deleted it first.
+- Found on the way: libnix's `opendir()` does not set errno, so listing a
+  missing directory was an I/O error on the Amiga, not an empty list.
+- Tested on OFS/FFS in `run-ffs.sh`; Copperline's HOSTFS enforces neither
+  exclusive locks nor delete protection.
+
 ## Minimum requirements
 
 - **68020, AmigaOS 2.04 (V37), no FPU** (`-m68020 -msoft-float

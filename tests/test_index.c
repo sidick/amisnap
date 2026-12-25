@@ -45,12 +45,54 @@ static amisnap_buf build_sample_manifest(void)
     return out;
 }
 
+/* Subtree ranges, with names chosen to sort awkwardly around '/'. */
+static void subtree_tests(void)
+{
+    static const char *const paths[] = { "", "Sub", "Sub/a", "Sub/b", "Sub/b/c", "Sub.info",
+                                         "Sub-x", "SubX/a", "Z" };
+    amisnap_manifest_writer w;
+    amisnap_snap_meta snap;
+    amisnap_volume_meta vol;
+    amisnap_buf mf;
+    amisnap_index idx;
+    size_t i, first;
+
+    amisnap_manifest_writer_init(&w);
+    memset(&snap, 0, sizeof(snap));
+    TEST_CHECK(amisnap_manifest_writer_snap(&w, &snap) == AMISNAP_OK);
+    memset(&vol, 0, sizeof(vol));
+    vol.vol_root = (const uint8_t *)"Work:"; vol.vol_root_len = 5;
+    TEST_CHECK(amisnap_manifest_writer_volume(&w, &vol) == AMISNAP_OK);
+    for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        amisnap_entry_meta e;
+        memset(&e, 0, sizeof(e));
+        e.path = (const uint8_t *)paths[i]; e.path_len = strlen(paths[i]);
+        e.type = AMISNAP_ETYPE_DIR;
+        TEST_CHECK(amisnap_manifest_writer_entry(&w, &e) == AMISNAP_OK);
+    }
+    TEST_CHECK(amisnap_manifest_writer_finish(&w, &mf) == AMISNAP_OK);
+    amisnap_manifest_writer_free(&w);
+    TEST_CHECK(amisnap_index_build(mf.data, mf.len, &idx) == AMISNAP_OK);
+    amisnap_buf_free(&mf);
+
+    TEST_CHECK(idx.vol_root_len == 5 && memcmp(idx.vol_root, "Work:", 5) == 0);
+    TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Sub", 3, &first) == 3);
+    TEST_CHECK(idx.entries[first].path_len == 5 && memcmp(idx.entries[first].path, "Sub/a", 5) == 0);
+    TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Sub/b", 5, &first) == 1);
+    TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Z", 1, &first) == 0);
+    TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"Su", 2, &first) == 0);
+    TEST_CHECK(amisnap_index_subtree(&idx, (const uint8_t *)"", 0, &first) == 8);
+    amisnap_index_free(&idx);
+}
+
 void run_index_tests(void)
 {
     amisnap_buf mf;
     amisnap_index idx;
     const amisnap_entry_meta *found;
     amisnap_entry_meta last, cur;
+
+    subtree_tests();
 
     mf = build_sample_manifest();
     TEST_CHECK(amisnap_index_build(mf.data, mf.len, &idx) == AMISNAP_OK);

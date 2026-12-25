@@ -34,6 +34,9 @@ will follow the project's usual `VERSION.REVISION` scheme
   repository without any Amiga or AmiSnap's own code involved, plus
   `.uaem` sidecar export/import for metadata a bare PC can't apply
   directly.
+- **Safer snapshots**: a file or drawer that can't be read keeps its
+  copy from the previous snapshot and is named in the output; snapshots
+  stay in order when the Amiga's clock is unset or goes backwards.
 - **Testing**: host unit/vector tests, a C/Python cross-implementation
   check in CI, and on-target verification against real emulated
   AmigaOS (Copperline) -- including real FFS/OFS/international-FFS

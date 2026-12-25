@@ -221,6 +221,46 @@ void run_repo_tests(void)
         TEST_CHECK(memcmp(snapid, snapid2, 12) == 0);
         TEST_CHECK(memcmp(snapid + 12, snapid2 + 12, 4) != 0);
 
+        /* --- A clock reset (1978) must not make the next snapshot sort
+         * before the existing ones: RESTORE would ignore it and
+         * PRUNE KEEP_LAST would delete it first. Then removed again, so
+         * the listing below still sees two. --- */
+        {
+            char snapid3[17], key3[40];
+
+            amisnap_repo_writer_init(&rw2, &be, NULL);
+            memset(&snap2, 0, sizeof(snap2));
+            snap2.created_mins = 5;
+            TEST_CHECK(amisnap_repo_writer_snap(&rw2, &snap2) == AMISNAP_OK);
+            TEST_CHECK(amisnap_repo_writer_entry(&rw2, &e2) == AMISNAP_OK);
+            TEST_CHECK(amisnap_repo_writer_finish(&rw2, snapid3) == AMISNAP_OK);
+            amisnap_repo_writer_free(&rw2);
+            TEST_CHECK(strcmp(snapid3, snapid2) > 0);
+            snprintf(key3, sizeof(key3), "snapshots/%s.mf", snapid3);
+            TEST_CHECK(amisnap_backend_remove(&be, key3) == AMISNAP_OK);
+        }
+
+        /* --- Carry across digits: the id after ...ffff. --- */
+        {
+            char snapid4[17], key4[40];
+            int k;
+
+            for (k = 0; k < 2; k++) {
+                amisnap_repo_writer_init(&rw2, &be, NULL);
+                memset(&snap2, 0, sizeof(snap2));
+                snap2.created_days = 1000; snap2.created_mins = 2; snap2.created_ticks = 0xFFFF;
+                TEST_CHECK(amisnap_repo_writer_snap(&rw2, &snap2) == AMISNAP_OK);
+                TEST_CHECK(amisnap_repo_writer_entry(&rw2, &e2) == AMISNAP_OK);
+                TEST_CHECK(amisnap_repo_writer_finish(&rw2, snapid4) == AMISNAP_OK);
+                amisnap_repo_writer_free(&rw2);
+                TEST_CHECK(strcmp(snapid4, k ? "000003e800030000" : "000003e80002ffff") == 0);
+            }
+            snprintf(key4, sizeof(key4), "snapshots/%s.mf", "000003e800030000");
+            TEST_CHECK(amisnap_backend_remove(&be, key4) == AMISNAP_OK);
+            snprintf(key4, sizeof(key4), "snapshots/%s.mf", "000003e80002ffff");
+            TEST_CHECK(amisnap_backend_remove(&be, key4) == AMISNAP_OK);
+        }
+
         /* --- list_snapshots sees both committed snapshots, and
          * nothing else (tmp/ leftovers, if any, must not appear). --- */
         {

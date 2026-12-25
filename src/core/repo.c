@@ -25,7 +25,7 @@ void amisnap_repo_object_key(const uint8_t hash[32], char out[AMISNAP_OBJECT_KEY
     snprintf(out, AMISNAP_OBJECT_KEY_LEN, "objects/%c%c/%s", hex[0], hex[1], hex);
 }
 
-static void snapid_encode(uint32_t days, uint16_t mins, uint16_t ticks, char out[17])
+void amisnap_repo_snapid_encode(uint32_t days, uint16_t mins, uint16_t ticks, char out[17])
 {
     uint8_t raw[8];
     size_t i;
@@ -264,13 +264,33 @@ int amisnap_repo_writer_entry(amisnap_repo_writer *rw, const amisnap_entry_meta 
     return amisnap_manifest_writer_entry(&rw->mw, entry);
 }
 
+/* Tracks the greatest well-formed snapid; strcmp order is time order. */
+static void latest_snapid_cb(void *user, const char *snapid)
+{
+    char *latest = (char *)user;
+
+    if (strspn(snapid, HEXD) == 16 && strcmp(snapid, latest) > 0)
+        memcpy(latest, snapid, 17);
+}
+
+/* The next id in order. Returns 0 if there is none (all 'f'). */
+static int snapid_increment(char id[17])
+{
+    int i;
+
+    for (i = 15; i >= 0; i--) {
+        const char *d = strchr(HEXD, id[i]);
+        if (*d != 'f') { id[i] = d[1]; return 1; }
+        id[i] = '0';
+    }
+    return 0;
+}
+
 int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17])
 {
     amisnap_buf manifest_bytes;
-    char snapid[17];
+    char snapid[17], latest[17] = "";
     char key[SNAPID_KEY_LEN];
-    uint32_t mins, ticks;
-    unsigned attempts;
     int rc;
 
     if (!rw->have_snap)
@@ -279,28 +299,19 @@ int amisnap_repo_writer_finish(amisnap_repo_writer *rw, char snapid_out[17])
     rc = amisnap_manifest_writer_finish(&rw->mw, &manifest_bytes);
     if (rc != AMISNAP_OK) return rc;
 
-    mins = rw->snap_mins;
-    ticks = rw->snap_ticks;
-
-    for (attempts = 0; ; attempts++) {
-        int exists;
-
-        snapid_encode(rw->snap_days, (uint16_t)mins, (uint16_t)ticks, snapid);
-        snprintf(key, SNAPID_KEY_LEN, "snapshots/%s.mf", snapid);
-
-        exists = amisnap_backend_exists(rw->be, key);
-        if (exists < 0) { amisnap_buf_free(&manifest_bytes); return exists; }
-        if (!exists) break;
-
-        /* Two snapshots landing in the exact same tick: format.md
-         * "the writer increments ticks until free". Bounded so a
-         * pathological repository can't hang here forever; genuinely
-         * unreachable in practice (it would require 65536 collisions
-         * in one tick). */
-        if (attempts >= 0xFFFFu) { amisnap_buf_free(&manifest_bytes); return AMISNAP_ERR_MALFORMED; }
-        if (ticks == 0xFFFFu) { ticks = 0; mins = (uint32_t)(mins + 1); }
-        else { ticks++; }
+    /* Snapids must sort in commit order: "latest" (RESTORE's default, the
+     * incremental base) and retention both go by it. So if the clock is
+     * at or behind the newest snapshot -- same tick, or an Amiga whose
+     * clock was reset -- take the id just after that one (format.md
+     * "Snapshot commit protocol"). REC_SNAP keeps the clock's own time. */
+    rc = amisnap_repo_list_snapshots(rw->be, latest_snapid_cb, latest);
+    if (rc != AMISNAP_OK) { amisnap_buf_free(&manifest_bytes); return rc; }
+    amisnap_repo_snapid_encode(rw->snap_days, (uint16_t)rw->snap_mins, (uint16_t)rw->snap_ticks, snapid);
+    if (strcmp(snapid, latest) <= 0) {
+        memcpy(snapid, latest, 17);
+        if (!snapid_increment(snapid)) { amisnap_buf_free(&manifest_bytes); return AMISNAP_ERR_MALFORMED; }
     }
+    snprintf(key, SNAPID_KEY_LEN, "snapshots/%s.mf", snapid);
 
     if (rw->subkeys) {
         /* format.md "Encryption ... Manifests": same nonce||ciphertext||
