@@ -37,6 +37,8 @@ will follow the project's usual `VERSION.REVISION` scheme
 - **Safer snapshots**: a file or drawer that can't be read keeps its
   copy from the previous snapshot and is named in the output; snapshots
   stay in order when the Amiga's clock is unset or goes backwards.
+- **Movable repositories**: a repository copied from an OFS or FFS disk,
+  which shortens the names of its files, now works in its new place.
 - **Safer pruning**: `KEEP_LAST=<n>` counts each `SOURCE=` separately.
   Fixed: `PRUNE` on a repository stored on an OFS or FFS disk deleted
   data that the remaining snapshots still needed. If you ran it on one

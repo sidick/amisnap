@@ -376,6 +376,18 @@ int amisnap_repo_list_snapshots(amisnap_backend *be,
     return amisnap_backend_list(be, "snapshots", list_trampoline, &lc);
 }
 
+/* OFS and FFS cut an object's name at 30 characters. On that disk the full
+ * name still finds it, but a copy of the repository made elsewhere keeps
+ * the short name. Shortens a full object key to match.
+ *
+ * Only readers fall back to it. The writer doesn't: that would cost a
+ * remote destination a second request for every new object, to save
+ * storing again only what such a copy already has. */
+static void shorten_object_key(char key[AMISNAP_OBJECT_KEY_LEN])
+{
+    key[sizeof("objects/hh/") - 1 + 30] = '\0';
+}
+
 int amisnap_repo_fetch_object(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys,
                                uint8_t objcomp, const amisnap_content_ref *ref,
                                amisnap_buf *out)
@@ -388,6 +400,10 @@ int amisnap_repo_fetch_object(amisnap_backend *repo, const amisnap_repo_subkeys 
 
     amisnap_repo_object_key(ref->hash, key);
     rc = amisnap_backend_get(repo, key, &raw);
+    if (rc == AMISNAP_ERR_NOT_FOUND) {
+        shorten_object_key(key);
+        rc = amisnap_backend_get(repo, key, &raw);
+    }
     if (rc != AMISNAP_OK) return rc;
 
     if (!subkeys) {
@@ -546,6 +562,10 @@ static int verify_on_entry(void *user, const amisnap_entry_meta *entry)
 
         if (!vc->full) {
             exists = amisnap_backend_exists(vc->repo, key);
+            if (exists == 0) {
+                shorten_object_key(key);
+                exists = amisnap_backend_exists(vc->repo, key);
+            }
             if (exists <= 0) vc->result->objects_missing++;
             continue;
         }

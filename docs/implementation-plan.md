@@ -383,6 +383,10 @@ failing in CI since the volamos migration above; `:2` fixes that.
   every object looked unreferenced. Found the first time a harness ran
   PRUNE on a real filesystem. The sweep now matches by prefix and leaves
   unknown names alone; `run.sh`/`run-ffs.sh` PRUNE and then VERIFY FULL.
+- **Repositories copied off an OFS/FFS disk** keep the short names.
+  `RESTORE` and `VERIFY` try the first 30 characters when the full name
+  isn't there, on every backend. The writer doesn't look, so such a copy
+  may store some objects a second time; harmless, PRUNE keeps both.
 - Found on the way: libnix's `opendir()` does not set errno, so listing a
   missing directory was an I/O error on the Amiga, not an empty list.
 - Tested on OFS/FFS in `run-ffs.sh`; Copperline's HOSTFS enforces neither

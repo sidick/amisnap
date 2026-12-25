@@ -200,9 +200,14 @@ $(COPPERLINE_FIXTURE_DIR)/trouble: tests/copperline/fixture/trouble.c | $(BUILD)
 	@mkdir -p $(COPPERLINE_FIXTURE_DIR)
 	$(M68K_CC) $(M68K_CFLAGS) $< -o $@
 
+$(COPPERLINE_FIXTURE_DIR)/shorten: tests/copperline/fixture/shorten.c | $(BUILD)/.dir
+	@mkdir -p $(COPPERLINE_FIXTURE_DIR)
+	$(M68K_CC) $(M68K_CFLAGS) $< -o $@
+
 copperline-fixtures: $(COPPERLINE_FIXTURE_DIR)/stage $(COPPERLINE_FIXTURE_DIR)/readback \
 	$(COPPERLINE_FIXTURE_DIR)/bulkstage $(COPPERLINE_FIXTURE_DIR)/timeit $(COPPERLINE_FIXTURE_DIR)/modify \
-	$(COPPERLINE_FIXTURE_DIR)/checkuaem $(COPPERLINE_FIXTURE_DIR)/bigfile $(COPPERLINE_FIXTURE_DIR)/trouble
+	$(COPPERLINE_FIXTURE_DIR)/checkuaem $(COPPERLINE_FIXTURE_DIR)/bigfile $(COPPERLINE_FIXTURE_DIR)/trouble \
+	$(COPPERLINE_FIXTURE_DIR)/shorten
 
 # Copperline on-target harness (docs/proposal.md "Toolchain and testing",
 # implementation-plan.md Phase 1 item 8): boots a minimal A1200/68020 from

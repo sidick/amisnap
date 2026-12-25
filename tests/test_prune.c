@@ -107,6 +107,31 @@ static void short_name_tests(void)
     key[8 + 33] = '\0';
     TEST_CHECK(amisnap_backend_exists(&repo, key) == 0);
     TEST_CHECK(amisnap_backend_exists(&repo, "objects/00/readme") == 1); /* not ours */
+
+    /* What is left must still verify and be readable by its full name. */
+    {
+        amisnap_verify_result vr;
+        amisnap_content_ref ref;
+        amisnap_buf mf, content;
+        char mfkey[64];
+        int full;
+
+        snprintf(mfkey, sizeof(mfkey), "snapshots/%s.mf", b);
+        TEST_CHECK(amisnap_backend_get(&repo, mfkey, &mf) == AMISNAP_OK);
+        for (full = 0; full <= 1; full++) {
+            TEST_CHECK(amisnap_verify_manifest(&repo, NULL, 0, b, mf.data, mf.len, full, &vr) == AMISNAP_OK);
+            TEST_CHECK(vr.objects_checked == 2 && vr.objects_missing == 0 && vr.objects_corrupt == 0);
+        }
+        amisnap_buf_free(&mf);
+        memset(&ref, 0, sizeof(ref));
+        amisnap_blake2s256("unique to b", 11, ref.hash);
+        ref.size = 11;
+        TEST_CHECK(amisnap_repo_fetch_object(&repo, NULL, 0, &ref, &content) == AMISNAP_OK);
+        TEST_CHECK(content.len == 11 && memcmp(content.data, "unique to b", 11) == 0);
+        amisnap_buf_free(&content);
+        amisnap_blake2s256("unique to a", 11, ref.hash); /* pruned: really missing */
+        TEST_CHECK(amisnap_repo_fetch_object(&repo, NULL, 0, &ref, &content) == AMISNAP_ERR_NOT_FOUND);
+    }
     amisnap_backend_close(&repo);
 }
 

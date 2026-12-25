@@ -12,3 +12,7 @@ AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored: LOG=Results:restore.log
 readback
 AmiSnap ACTION=PRUNE REPO=Repo: KEEP_LAST=1 LOG=Results:prune.log
 AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify2.log
+shorten
+AmiSnap ACTION=VERIFY REPO=Repo: LOG=Results:verify-short.log
+AmiSnap ACTION=VERIFY REPO=Repo: FULL LOG=Results:verify-short-full.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Short LOG=Results:restore-short.log

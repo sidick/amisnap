@@ -33,6 +33,7 @@ STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
 READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
 MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
 TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
+SHORTEN_BIN="$ROOT/build/copperline-fixtures/shorten"
 
 # xdftool's own `format` command needs a separate invocation from `create`
 # -- chaining them in one `xdftool img.adf create format ...` call left the
@@ -75,6 +76,7 @@ cp "$STAGE_BIN" "$HERE/boot/C/stage"
 cp "$READBACK_BIN" "$HERE/boot/C/readback"
 cp "$MODIFY_BIN" "$HERE/boot/C/modify"
 cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
+cp "$SHORTEN_BIN" "$HERE/boot/C/shorten"
 
 FFS_WORK="$HERE/ffs"
 rm -rf "$FFS_WORK"
@@ -200,6 +202,11 @@ EOF
     # and the only one of Source:Sub stay.
     check_log prune.log "^Prune .*: 4 snapshots, "
     check_log verify2.log "^Verify 0000ffff00000001 .*0 missing, 0 corrupt$"
+    # Object names cut at 30 characters (fixture/shorten.c) must be found.
+    check_log shorten.log "^shorten: 0 renamed, 0 failed$"
+    check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
+    check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
+    check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
 
     # --- content fidelity: extract the restored floppy back to the host via
     # xdftool unpack (there's no HOSTFS-style live host directory for a real

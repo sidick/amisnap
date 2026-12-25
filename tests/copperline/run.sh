@@ -40,6 +40,7 @@ STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
 READBACK_BIN="$ROOT/build/copperline-fixtures/readback"
 MODIFY_BIN="$ROOT/build/copperline-fixtures/modify"
 TROUBLE_BIN="$ROOT/build/copperline-fixtures/trouble"
+SHORTEN_BIN="$ROOT/build/copperline-fixtures/shorten"
 
 if [ ! -e "$KICK" ]; then
     echo "SKIP: no Kickstart ROM at $KICK (see nondistribution/README.md) -- not an asset CI has"
@@ -67,6 +68,7 @@ cp "$STAGE_BIN" "$HERE/boot/C/stage"
 cp "$READBACK_BIN" "$HERE/boot/C/readback"
 cp "$MODIFY_BIN" "$HERE/boot/C/modify"
 cp "$TROUBLE_BIN" "$HERE/boot/C/trouble"
+cp "$SHORTEN_BIN" "$HERE/boot/C/shorten"
 
 # --- boot windowless; --benchmark-until runs with no window until the
 # given emulated time, then exits (amiauth/copperline-bridgeboard-plugin's
@@ -138,6 +140,11 @@ check_log readback.log "^readback: end$"
 # and the only one of Source:Sub stay.
 check_log prune.log "^Prune .*: 4 snapshots, "
 check_log verify2.log "^Verify 0000ffff00000001 .*0 missing, 0 corrupt$"
+# Object names cut at 30 characters (fixture/shorten.c) must be found.
+check_log shorten.log "^shorten: 2 renamed, 0 failed$"
+check_log verify-short.log " 2 objects checked, 0 missing, 0 corrupt$"
+check_log verify-short-full.log " 2 objects checked, 0 missing, 0 corrupt$"
+check_log restore-short.log "^Restored 0000ffff00000001: 2 dirs, 3 files"
 
 # --- content fidelity: RESTORE defaults to the latest snapshot
 # (snapshot3, taken after modify.c ran), so root.txt must reflect the
