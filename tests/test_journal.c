@@ -126,6 +126,8 @@ static int read_buf(void *user, void *buf, size_t want, size_t *got)
     return AMISNAP_OK;
 }
 
+static int answer = 1;
+
 static int is_there(void *user, const amisnap_entry_meta *e)
 {
     char key[40];
@@ -139,7 +141,7 @@ static int is_there(void *user, const amisnap_entry_meta *e)
     if (amisnap_backend_get(&dest, key, &r.b) != AMISNAP_OK) return 0;
     same = amisnap_compare_data(e, buf, sizeof(buf), read_buf, &r) == 1;
     amisnap_buf_free(&r.b);
-    return same;
+    return same ? answer : 0;
 }
 
 static int make_link(void *user, const amisnap_entry_meta *e)
@@ -232,6 +234,21 @@ static void interrupted_tests(amisnap_backend *repo, const char *snapid)
     }
     TEST_CHECK(most == 3);
     amisnap_buf_free(&note);
+
+    /* 2: left alone, metadata and all. */
+    TEST_CHECK(amisnap_backend_dir_open(DESTDIR, &dest) == AMISNAP_OK);
+    put("a/two", "changed");
+    o.journal = NULL;
+    o.is_there = is_there;
+    calls_left = -1;
+    answer = 2;
+    stamped[0] = '\0';
+    TEST_CHECK(amisnap_restore_snapshot(repo, &dest, NULL, 0, snapid, &o, &r) == AMISNAP_OK);
+    TEST_CHECK(r.files_there == 3 && r.files_written == 1);
+    TEST_CHECK(strcmp(stamped, "a/two;a;;") == 0);
+    check_done();
+    amisnap_backend_close(&dest);
+    answer = 1;
 }
 
 /* Ctrl-C in the middle of anything, not only between entries. */

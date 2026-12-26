@@ -74,8 +74,9 @@ typedef struct {
     int (*before_links)(void *user);
 
     /* Optional: does `dest` have the file `entry` already, contents and all?
-     * Asked once for each file, before anything is written. If so, only its
-     * metadata is applied. For finishing a restore that was cut off. */
+     * Asked once for each file, before anything is written. 1: only its
+     * metadata is applied. 2: that is as it should be, too, and the file is
+     * left alone. 0: it is written. */
     int (*is_there)(void *user, const amisnap_entry_meta *entry);
 
     /* Optional: called once, just before the first change to `dest`, the

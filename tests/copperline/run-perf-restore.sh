@@ -2,11 +2,14 @@
 # run-perf-restore.sh -- how long RESTORE, with DELETE and KEEPOLD, and UNDO
 # take on a real FFS hard disk: a 68030/50 with 2MB of fast RAM and an IDE
 # drive timed like one of 1995. 1,000 small files in 10 drawers; for 10,000,
-# which takes over an hour: DIRS=100 BENCH=14000. The repository is on a shared folder, which costs next to nothing, so what is
+# which takes over an hour: DIRS=100 BENCH=17000. The
+# repository is on a shared folder, which costs next to nothing, so what is
 # measured is the destination.
 #
 # Each step's time is the guest's own. UNDO may take no longer than the
-# RESTORE it takes back. Not part of `make test-target`: it is slow.
+# RESTORE it takes back, nor a RESTORE with SKIPSAME, right after a SNAPSHOT
+# (skip) and after a RESTORE, when it reads the files (skipread), longer than
+# one without. Not part of `make test-target`: it is slow.
 #
 # Prereqs: as run-perf.sh, and amitools' rdbtool and xdftool.
 set -eu
@@ -15,7 +18,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 COPPERLINE=${COPPERLINE:-copperline}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-2200}
+BENCH=${BENCH:-2500}
 DIRS=${DIRS:-10}
 FILES=${FILES:-100}
 TIMING=${TIMING:-quantum-fireball-1080at}
@@ -44,7 +47,9 @@ cat > "$WORK/boot/S/Startup-Sequence" <<END
 FailAt 21
 bulkstage Disk:t $DIRS $FILES
 timeit TO Results:snapshot.time AmiSnap ACTION=SNAPSHOT SOURCE=Disk:t REPO=Repo: LOG=Results:snapshot.log
+timeit TO Results:skip.time AmiSnap ACTION=RESTORE REPO=Repo: DEST=Disk:t SKIPSAME LOG=Results:skip.log
 timeit TO Results:restore.time AmiSnap ACTION=RESTORE REPO=Repo: DEST=Disk:t LOG=Results:restore.log
+timeit TO Results:skipread.time AmiSnap ACTION=RESTORE REPO=Repo: DEST=Disk:t SKIPSAME LOG=Results:skipread.log
 timeit TO Results:keep.time AmiSnap ACTION=RESTORE REPO=Repo: DEST=Disk:t KEEPOLD LOG=Results:keep.log
 timeit TO Results:undo.time AmiSnap ACTION=UNDO DEST=Disk:t LOG=Results:undo.log
 bulkstage Disk:t/more 20 $FILES
@@ -95,7 +100,7 @@ set -e
 
 fail=0
 seconds() { sed -n 's/^timeit: elapsed_seconds=\([0-9]*\).*/\1/p' "$WORK/results/$1.time" 2>/dev/null; }
-for t in snapshot restore keep undo delkeep delundo delete; do
+for t in snapshot skip restore skipread keep undo delkeep delundo delete; do
     if [ -z "$(seconds $t)" ]; then
         echo "FAIL: $t didn't finish -- BENCH=$BENCH too short?"
         fail=1
@@ -107,7 +112,7 @@ for t in snapshot restore keep undo delkeep delundo delete; do
     fi
 done
 [ "$fail" -eq 0 ] || exit 1
-for pair in "undo keep" "delundo delkeep"; do
+for pair in "skip restore" "skipread restore" "undo keep" "delundo delkeep"; do
     set -- $pair
     if [ "$(seconds $1)" -gt "$(seconds $2)" ]; then
         echo "FAIL: $1 took longer than $2"

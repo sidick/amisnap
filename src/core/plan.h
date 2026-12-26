@@ -20,6 +20,8 @@ typedef struct {
     uint32_t date_days, date_mins, date_ticks;
     const uint8_t *comment;
     size_t comment_len;
+    int has_owner; /* not looked at by amisnap_plan_diff() */
+    uint16_t uid, gid;
 } amisnap_plan_old;
 
 typedef enum {
@@ -46,6 +48,7 @@ typedef struct {
     uint64_t bytes;
     int skip_same; /* set after init: what looks the same may not be written */
     int keep_old;  /* set after init: what is replaced stays (undo.h) */
+    int resumed;   /* set after init: with keep_old, the list may be there already */
     uint64_t list_bytes; /* roughly: undo.h's list */
 } amisnap_plan;
 

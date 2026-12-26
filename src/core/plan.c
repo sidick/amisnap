@@ -65,8 +65,7 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
     while (i > 0 && entry->path[i - 1] != '/') i--;
     step.name_cut = p->name_max && entry->path_len - i > p->name_max;
     if (step.name_cut) p->names_cut++;
-    /* On a resumed run the list and the drawers may be there already. */
-    if (p->keep_old && !p->skip_same) p->list_bytes += 63 + entry->path_len;
+    if (p->keep_old && !p->resumed) p->list_bytes += 63 + entry->path_len;
 
     if (!is_dir && entry->type != AMISNAP_ETYPE_FILE) {
         step.action = AMISNAP_PLAN_LINK;

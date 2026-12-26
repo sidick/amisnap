@@ -37,6 +37,11 @@ void amisnap_dest_look(const char *path, struct FileInfoBlock *fib, amisnap_plan
         old->date_ticks = (uint32_t)fib->fib_Date.ds_Tick;
         old->comment = (const uint8_t *)fib->fib_Comment;
         old->comment_len = strlen((const char *)fib->fib_Comment);
+        if (((struct Library *)DOSBase)->lib_Version >= 39) {
+            old->has_owner = 1;
+            old->uid = fib->fib_OwnerUID;
+            old->gid = fib->fib_OwnerGID;
+        }
     }
     UnLock(lock);
 }

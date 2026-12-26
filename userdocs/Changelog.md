@@ -29,6 +29,8 @@ will follow the project's usual `VERSION.REVISION` scheme
 - **`RESTORE KEEPOLD`** and **`UNDO`**: keep what a restore replaces or
   deletes, and take the restore back. See
   [UNDO](CLI-Reference.md#undo).
+- **`RESTORE SKIPSAME`**: leaves files alone that look the same as in the
+  snapshot. See [RESTORE](CLI-Reference.md#restore).
 - Fixed: `RESTORE` failed if a soft link stood where a file was to go.
 - Fixed: Ctrl-C could end AmiSnap on the spot and leave the repository
   locked. It now stops cleanly.

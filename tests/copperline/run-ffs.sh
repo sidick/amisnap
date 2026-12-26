@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 COPPERLINE=${COPPERLINE:-copperline}
 XDFTOOL=${XDFTOOL:-xdftool}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-1200}
+BENCH=${BENCH:-1400}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
@@ -284,7 +284,7 @@ EOF
     check_log delete-link.log "^Blocked: E -- a link has that name$"
     check_log delete-link.log "^AmiSnap: nothing was written$"
     # UNDO: everything as it was, dates and protection included.
-    for u in undo undo2; do
+    for u in undo undo2 skip; do
         sort "$HERE/results/$u-before.log" > "$HERE/results/$u-before.txt"
         if ! sort "$HERE/results/$u-after.log" | diff "$HERE/results/$u-before.txt" -; then
             echo "FAIL: UNDO ($u) did not bring back what was there"
@@ -302,6 +302,13 @@ EOF
     check_log undo3-cut.log "Nothing was changed. The old files are in amisnap-undo/old$"
     check_log undo3-resume.log "^AmiSnap: amisnap-undo/list is damaged or gone"
     check_log undo-none.log "^There is nothing to undo"
+    # SKIPSAME: `links EDIT` changed contents behind a file's old date.
+    check_log skip.log "^Restored .* 4 files "
+    check_log skip-compare.log "^Compare .*: [02] added, 0 removed, 0 changed, 0 with other metadata, "
+    check_log skip-undo.log "^Undo Restored:Del: [1-9]"
+    check_log skip2.log "^Restored .* [1-9] files "
+    check_log skip3.log "^Restored .* 0 files (0 bytes)"
+    check_log skip3.log "^Already there: [1-9]"
     if grep -hE "Not undone|Not deleted|Changed since|still in" "$HERE/results/undo.log" "$HERE/results/undo2.log"; then
         echo "FAIL: UNDO left something undone"
         fail=1

@@ -27,7 +27,7 @@ typedef struct {
     size_t links;       /* to be made, as counted by PASS_CHECK */
     uint8_t *link_path; /* the last link PASS_CHECK saw */
     size_t link_path_len;
-    uint8_t *there;     /* a bit per file, in order: is_there()'s answers */
+    uint8_t *there;     /* two bits per file, in order: is_there()'s answers */
     size_t files, there_cap; /* files seen in this pass; bytes at `there` */
     int working;        /* there may be something in the staging directory */
     int last;           /* nothing comes after the directories still open */
@@ -319,9 +319,10 @@ static int plan_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 static int ask_if_there(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
     size_t i = rc->files++;
+    int answer;
 
     if (!rc->opts || !rc->opts->is_there) return 0;
-    if (i / 8 >= rc->there_cap) {
+    if (i / 4 >= rc->there_cap) {
         size_t cap = rc->there_cap ? rc->there_cap * 2 : 256;
         uint8_t *grown = (uint8_t *)realloc(rc->there, cap);
 
@@ -330,9 +331,15 @@ static int ask_if_there(restore_ctx *rc, const amisnap_entry_meta *entry)
         rc->there = grown;
         rc->there_cap = cap;
     }
-    if (!rc->opts->is_there(rc->opts->user, entry)) return 0;
-    rc->there[i / 8] |= (uint8_t)(1u << (i % 8));
+    answer = rc->opts->is_there(rc->opts->user, entry);
+    if (answer != 1 && answer != 2) return 0;
+    rc->there[i / 4] |= (uint8_t)((unsigned)answer << (i % 4 * 2));
     return 1;
+}
+
+static int was_there(const restore_ctx *rc, size_t i)
+{
+    return i / 4 < rc->there_cap ? rc->there[i / 4] >> (i % 4 * 2) & 3 : 0;
 }
 
 /* First pass: everything the second will need, without writing anything. */
@@ -384,7 +391,7 @@ static int link_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
 {
     char key[RESTORE_PATH_BUF_LEN];
-    int status = path_to_key(entry->path, entry->path_len, key);
+    int status = path_to_key(entry->path, entry->path_len, key), there;
 
     if (status != AMISNAP_OK) return status;
     close_dirs(rc, entry->path, entry->path_len);
@@ -399,13 +406,12 @@ static int restore_entry(restore_ctx *rc, const amisnap_entry_meta *entry)
         rc->result->dirs_created++;
         return open_dir_push(rc, entry);
     }
-    if (rc->files / 8 < rc->there_cap && rc->there[rc->files / 8] >> (rc->files % 8) & 1) {
-        rc->files++;
+    there = was_there(rc, rc->files++);
+    if (there) {
         rc->result->files_there++;
-        apply_metadata(rc, entry);
+        if (there == 1) apply_metadata(rc, entry);
         return AMISNAP_OK;
     }
-    rc->files++;
     status = restore_file(rc, entry, key);
     if (status != AMISNAP_OK && rc->opts && rc->opts->unprotect && rc->opts->unprotect(rc->opts->user, entry))
         status = restore_file(rc, entry, key);

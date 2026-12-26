@@ -2020,6 +2020,7 @@ typedef struct {
     unsigned long blocked, unread;
     amisnap_undo_dest undo;
     int keep_old;         /* `undo` is open */
+    int trust;            /* SKIPSAME: what looks the same is only read if SNAPSHOT would */
     /* For its list: */
     amisnap_backend *repo;
     const amisnap_repo_subkeys *subkeys;
@@ -2039,23 +2040,32 @@ static int restore_is_there(void *user, const amisnap_entry_meta *entry)
     struct FileInfoBlock *fib;
     amisnap_plan_old old;
     amiga_chunk_read_ctx in;
-    int same;
+    const char *name;
+    int same, answer = 1;
 
+    if (check_ctrl_c(NULL)) return 0; /* restore.c asks, too */
     if (amisnap_join_amiga_path(rctx->meta.dest_root, entry->path, entry->path_len, rctx->path,
                                 sizeof(rctx->path)) != AMISNAP_OK)
         return 0;
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     if (!fib) return 0;
     amisnap_dest_look(rctx->path, fib, &old);
-    same = old.present && !old.is_dir && amisnap_plan_diff(entry, &old) == 0 &&
-           amisnap_dest_is_itself(rctx->path);
+    same = old.present && !old.is_dir && amisnap_plan_diff(entry, &old) == 0;
+    if (same && rctx->trust) {
+        /* It won't get its metadata again, so its name must be spelt right. */
+        name = (const char *)FilePart((STRPTR)rctx->path);
+        same = strcmp((const char *)fib->fib_FileName, name) == 0;
+        if (!entry->has_owner || !old.has_owner || (entry->uid == old.uid && entry->gid == old.gid)) answer = 2;
+    }
+    same = same && amisnap_dest_is_itself(rctx->path);
     FreeDosObject(DOS_FIB, fib);
     if (!same) return 0;
+    if (rctx->trust && (old.prot & AMISNAP_FIBF_ARCHIVE)) return answer; /* not written to since a backup */
     in.fh = Open((STRPTR)rctx->path, MODE_OLDFILE);
     if (!in.fh) return 0;
     same = amisnap_compare_data(entry, rctx->buf, COMPARE_BUF_LEN, amiga_chunk_read, &in) == 1;
     Close(in.fh);
-    return same;
+    return same ? answer : 0;
 }
 
 /* The note of an unfinished RESTORE in `dest`. Returns 1, 0 if there is none,
@@ -2540,7 +2550,7 @@ static unsigned long to_kb(uint64_t bytes)
 static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const char *snapid,
                           const char *repo, const char *dest, const char *subtree,
                           const amisnap_restore_options *opts, int list, int force, restore_ctx *with_delete,
-                          int resume, int keep_old)
+                          int resume, int keep_old, int skip_same)
 {
     LONG refused = RETURN_OK;
     plan_ctx *ctx = (plan_ctx *)calloc(1, sizeof(*ctx));
@@ -2563,7 +2573,8 @@ static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const
     ctx->list = list;
     if (!ctx->url) amisnap_dest_get_space(dest, &space);
     amisnap_plan_init(&ctx->plan, space.block_size, space.name_max);
-    ctx->plan.skip_same = resume;
+    ctx->plan.skip_same = resume || skip_same;
+    ctx->plan.resumed = resume;
     ctx->plan.keep_old = keep_old;
     if (with_delete) {
         ctx->extras = &with_delete->extras;
@@ -2662,7 +2673,7 @@ done:
 
 static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
                          const char *subtree, int dryrun, int force, int with_delete, int resume,
-                         int keep_old)
+                         int keep_old, int skip_same)
 {
     LONG planned;
     amisnap_backend repo_be, dest_be;
@@ -2687,6 +2698,10 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     }
     if (keep_old && is_url(dest)) {
         amilog_err("AmiSnap: KEEPOLD doesn't work with a URL as DEST\n");
+        return RETURN_ERROR;
+    }
+    if (skip_same && is_url(dest)) {
+        amilog_err("AmiSnap: SKIPSAME doesn't work with a URL as DEST\n");
         return RETURN_ERROR;
     }
     if (resume && is_url(dest)) {
@@ -2790,7 +2805,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     opts.should_abort = check_ctrl_c;
 
     planned = restore_plan(&repo_be, &rk, snapid, repo, dest, subtree, &opts, dryrun, force,
-                           with_delete ? &rctx : NULL, resume, keep_old);
+                           with_delete ? &rctx : NULL, resume, keep_old, skip_same);
     if (planned >= RETURN_ERROR || dryrun) {
         amisnap_extras_free(&rctx.extras);
         amisnap_backend_close(&repo_be);
@@ -2799,7 +2814,9 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
 
     if (with_delete) opts.before_links = delete_extras;
     if (!is_url(dest)) {
-        if (resume && (rctx.buf = (uint8_t *)malloc(COMPARE_BUF_LEN)) != NULL) opts.is_there = restore_is_there;
+        if ((resume || skip_same) && (rctx.buf = (uint8_t *)malloc(COMPARE_BUF_LEN)) != NULL)
+            opts.is_there = restore_is_there;
+        rctx.trust = !resume; /* the one that was cut off may have left anything */
         rc = amisnap_journal_encode(&journal, &note);
         if (rc != AMISNAP_OK) {
             amilog_err("AmiSnap: not enough memory\n");
@@ -3865,10 +3882,11 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
 
 /* --- dispatch --------------------------------------------------------- */
 
-#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K,DELETE/S,RESUME/S,KEEPOLD/S"
+#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K,DELETE/S,RESUME/S,KEEPOLD/S,SKIPSAME/S"
 enum { ARG_ACTION, ARG_SOURCE, ARG_REPO, ARG_DEST, ARG_SNAPID, ARG_SUBTREE, ARG_COMMENT, ARG_FULL, ARG_LOG,
        ARG_KEEP_LAST, ARG_PARANOID, ARG_PASSPHRASE, ARG_COMPRESS, ARG_TLS13, ARG_TLSINSECURE, ARG_CIPHERS, ARG_EXCLUDE,
        ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE, ARG_AGAINST, ARG_DELETE, ARG_RESUME, ARG_KEEPOLD,
+       ARG_SKIPSAME,
        ARG_COUNT };
 
 /* Second "?" at the ReadArgs() prompt prints this (RDA_ExtHelp,
@@ -3888,7 +3906,8 @@ static const char exthelp[] =
     "             DEST seems to be too full; DELETE deletes what is in\n"
     "             DEST but not in the snapshot (try DRYRUN first);\n"
     "             RESUME finishes one that was cut off; KEEPOLD keeps\n"
-    "             what is replaced or deleted, for UNDO\n"
+    "             what is replaced or deleted, for UNDO; SKIPSAME\n"
+    "             doesn't write files again that look the same\n"
     "  UNDO       take back a RESTORE with KEEPOLD -- DEST required;\n"
     "             DRYRUN only lists what would change\n"
     "  COMPARE    list what changed since a snapshot -- REPO required;\n"
@@ -4019,7 +4038,7 @@ static int real_main(void *arg)
         rc = cmd_restore((const char *)args[ARG_REPO], (const char *)args[ARG_DEST],
                           (const char *)args[ARG_SNAPID], (const char *)args[ARG_SUBTREE],
                           args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0, args[ARG_DELETE] != 0, args[ARG_RESUME] != 0,
-                          args[ARG_KEEPOLD] != 0);
+                          args[ARG_KEEPOLD] != 0, args[ARG_SKIPSAME] != 0);
     } else if (str_ieq(action, "UNDO")) {
         rc = cmd_undo((const char *)args[ARG_DEST], args[ARG_DRYRUN] != 0);
     } else if (str_ieq(action, "COMPARE")) {

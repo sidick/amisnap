@@ -11,7 +11,7 @@ ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
 TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
 FORCE/S,AGAINST/K,DELETE/S,RESUME/S,
-KEEPOLD/S
+KEEPOLD/S,SKIPSAME/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `COMPARE`, `LIST`, `VERIFY`,
@@ -124,6 +124,7 @@ hard links, so there each is saved as a file.
 ```
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> [SNAPID=<id>]
                        [SUBTREE=<path>] [DRYRUN] [FORCE] [DELETE] [KEEPOLD]
+                       [SKIPSAME]
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> RESUME [DRYRUN]
 ```
 
@@ -161,7 +162,8 @@ the return code is 5.
 
 `DRYRUN` prints the plan with a line for every change, and stops. `DEST=`
 isn't even made. "Look the same" means the same size, date, protection and
-comment; `RESTORE` writes those files again too. `DRYRUN` doesn't read the
+comment; `RESTORE` writes those files again too, unless `SKIPSAME` is
+given. `DRYRUN` doesn't read the
 contents in the repository: `VERIFY FULL` checks those.
 
 If `DEST=` is a URL, the plan only says how much will be written.
@@ -229,6 +231,24 @@ in `DEST=`.
 - The drawer stays until you delete it or use `UNDO`. While it is there,
   another `RESTORE` into the same place is refused.
 - `SNAPSHOT` and `COMPARE` leave the drawer out.
+- This doesn't work if `DEST=` is a URL.
+
+**`SKIPSAME`** leaves files alone that look the same as in the snapshot,
+which makes a restore over a mostly unchanged drawer much faster. They
+aren't fetched from the repository either. The log counts them as
+`Already there`.
+
+- A file with a clear archive bit is read first, and only left alone if its
+  contents are right. AmigaDOS clears that bit when a file is written, and
+  `SNAPSHOT` sets it. So most files are only looked at after a `SNAPSHOT`,
+  but are read after a `RESTORE`.
+- What it can miss: a file with damaged contents, for example after a disk
+  error, or one that was changed and backed up again since, by a program
+  that put the old date back. On a filesystem that doesn't clear the
+  archive bit when a file is written, it can miss any change that keeps the
+  size and the date. To be certain, leave `SKIPSAME` out, or run
+  `COMPARE FULL` afterwards.
+- `RESUME` ignores it, and reads every file.
 - This doesn't work if `DEST=` is a URL.
 
 **Links** are made last, and replace a file of the same name:

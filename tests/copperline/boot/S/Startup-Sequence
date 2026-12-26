@@ -102,6 +102,14 @@ AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo2.log
 links SHOW Restored:Del Results:undo2-after.log ALL
 AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo-none.log
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:undo-last.log
+links SPOIL Restored:Del EDIT
+links SHOW Restored:Del Results:skip-before.log ALL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE KEEPOLD SKIPSAME LOG=Results:skip.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 FULL LOG=Results:skip-compare.log
+AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:skip-undo.log
+links SHOW Restored:Del Results:skip-after.log ALL
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE SKIPSAME LOG=Results:skip2.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE SKIPSAME LOG=Results:skip3.log
 interrupt exclude AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del KEEPOLD LOG=Results:undo3-break.log
 links SPOIL Restored:Del CUT
 AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo3-cut.log

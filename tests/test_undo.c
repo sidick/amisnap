@@ -438,6 +438,8 @@ static int read_node(void *user, void *buf, size_t want, size_t *got)
     return AMISNAP_OK;
 }
 
+static int skipping; /* SKIPSAME */
+
 static int is_there(void *user, const amisnap_entry_meta *e)
 {
     char path[100];
@@ -449,7 +451,7 @@ static int is_there(void *user, const amisnap_entry_meta *e)
     r.n = find(path);
     r.pos = 0;
     return r.n && r.n->type == AMISNAP_ETYPE_FILE && r.n->date == e->date_days && r.n->prot == e->prot &&
-           amisnap_compare_data(e, buf, sizeof(buf), read_node, &r) == 1;
+           amisnap_compare_data(e, buf, sizeof(buf), read_node, &r) == 1 ? 1 + (skipping && !resuming) : 0;
 }
 
 static int restore(void)
@@ -469,7 +471,7 @@ static int restore(void)
     o.before_files = before_files;
     o.set_aside = set_aside;
     o.journal = &note;
-    if (resuming) o.is_there = is_there;
+    if (resuming || skipping) o.is_there = is_there;
     rc = amisnap_restore_snapshot(&repo, &dest, NULL, 0, snapid, &o, &r);
     amisnap_buf_free(&note);
     return rc;
@@ -795,6 +797,9 @@ void run_undo_tests(void)
     TEST_CHECK(amisnap_backend_dir_open(REPODIR, &repo) == AMISNAP_OK);
     snapshot();
     cut_tests();
+    skipping = 1;
+    cut_tests();
+    skipping = 0;
     changed_tests();
     damage_tests();
     clear();
