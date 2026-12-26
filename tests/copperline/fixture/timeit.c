@@ -38,17 +38,23 @@ int main(int argc, char **argv)
     LONG rc;
     FILE *g_log;
     char cmdline[512];
-    int i;
+    const char *name = "Results:timeit.log";
+    int i, first = 1;
 
-    g_log = fopen("Results:timeit.log", "w");
+    /* `timeit TO <log> <command>` */
+    if (argc > 3 && strcmp(argv[1], "TO") == 0) {
+        name = argv[2];
+        first = 3;
+    }
+    g_log = fopen(name, "w");
     if (!g_log) {
-        printf("timeit: cannot open Results:timeit.log\n");
+        printf("timeit: cannot open %s\n", name);
         return 1;
     }
 
     cmdline[0] = '\0';
-    for (i = 1; i < argc; i++) {
-        if (i > 1) strcat(cmdline, " ");
+    for (i = first; i < argc; i++) {
+        if (i > first) strcat(cmdline, " ");
         strcat(cmdline, argv[i]);
     }
 

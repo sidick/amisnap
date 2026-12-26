@@ -11,6 +11,7 @@
  * repo's own stage.c/readback.c.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <dos/dos.h>
@@ -20,13 +21,46 @@
 
 static FILE *g_log;
 
-int main(void)
+/* `bulkstage <root> <drawers> <files in each>`: a tree instead. The files
+ * are "<root>/dNNN/fNNNNN". */
+static int tree(const char *root, long dirs, long files)
+{
+    char path[100], content[32];
+    long d, i, failed = 0;
+
+    for (d = 0; d < dirs; d++) {
+        BPTR l;
+
+        sprintf(path, "%s/d%03ld", root, d);
+        l = CreateDir((STRPTR)path);
+        if (l) UnLock(l);
+        for (i = 0; i < files; i++) {
+            BPTR fh;
+            int len = sprintf(content, "file %ld in %ld\n", i, d);
+
+            sprintf(path, "%s/d%03ld/f%05ld", root, d, i);
+            fh = Open((STRPTR)path, MODE_NEWFILE);
+            if (!fh || Write(fh, (APTR)content, (LONG)len) != (LONG)len) failed++;
+            if (fh) Close(fh);
+        }
+    }
+    printf("bulkstage: %ld failed\n", failed);
+    return failed ? 20 : 0;
+}
+
+int main(int argc, char **argv)
 {
     long i;
     long failed = 0;
     char path[32];
     char content[32];
 
+    if (argc == 4) {
+        BPTR l = CreateDir((STRPTR)argv[1]);
+
+        if (l) UnLock(l);
+        return tree(argv[1], atol(argv[2]), atol(argv[3]));
+    }
     g_log = fopen("Results:bulkstage.log", "w");
     if (!g_log) {
         printf("bulkstage: cannot open Results:bulkstage.log\n");

@@ -71,3 +71,6 @@ __pycache__/
 # that must never be committed or distributed -- see nondistribution/README.md.
 /nondistribution/*
 !/nondistribution/README.md
+
+# run-perf-restore.sh -- same story, its own self-contained work directory.
+/tests/copperline/perf-restore-work/
