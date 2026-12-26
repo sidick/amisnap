@@ -71,6 +71,20 @@ static void cost_tests(void)
     old = there(0, 900);
     amisnap_plan_add(&p, &e, &old);
     TEST_CHECK(p.net == 100 && amisnap_plan_need(&p) == 1000);
+    /* KEEPOLD: nothing gets free, and there is a list. */
+    {
+        amisnap_plan k;
+
+        amisnap_plan_init(&k, 0, 0);
+        k.keep_old = 1;
+        amisnap_plan_add(&k, &e, &old);
+        amisnap_plan_add(&k, &e, &old);
+        TEST_CHECK(k.net == 2000 && amisnap_plan_need(&k) == 2000 + 2 * 64);
+        amisnap_plan_init(&k, 512, 0);
+        k.keep_old = 1;
+        amisnap_plan_add(&k, &e, &old);
+        TEST_CHECK(amisnap_plan_need(&k) == (4 + 3 + 2 + 1) * 512);
+    }
     e = entry("b", AMISNAP_ETYPE_FILE, 10);
     old = there(0, 5000);
     amisnap_plan_add(&p, &e, &old); /* makes room */

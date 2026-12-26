@@ -19,6 +19,7 @@
 typedef struct {
     char snapid[17];
     int with_delete;
+    int keep_old; /* undo.h */
     char *subtree; /* NULL = everything; malloc()ed by decode */
 } amisnap_journal;
 

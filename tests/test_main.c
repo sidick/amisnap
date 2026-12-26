@@ -17,6 +17,7 @@ void run_plan_tests(void);
 void run_compare_tests(void);
 void run_extras_tests(void);
 void run_journal_tests(void);
+void run_undo_tests(void);
 void run_verify_tests(void);
 void run_prune_tests(void);
 void run_crash_safety_tests(void);
@@ -59,6 +60,7 @@ int main(void)
     run_compare_tests();
     run_extras_tests();
     run_journal_tests();
+    run_undo_tests();
     run_verify_tests();
     run_prune_tests();
     run_crash_safety_tests();

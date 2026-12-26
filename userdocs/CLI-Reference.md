@@ -10,11 +10,12 @@ quotes). The full template, verbatim from the binary itself:
 ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,
 LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,
 TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,
-FORCE/S,AGAINST/K,DELETE/S,RESUME/S
+FORCE/S,AGAINST/K,DELETE/S,RESUME/S,
+KEEPOLD/S
 ```
 
 `ACTION` is one of `SNAPSHOT`, `RESTORE`, `COMPARE`, `LIST`, `VERIFY`,
-`PRUNE`, `PROTECT`, `UNPROTECT`, `APPLYUAEM`, `INIT`, `REKEY`,
+`UNDO`, `PRUNE`, `PROTECT`, `UNPROTECT`, `APPLYUAEM`, `INIT`, `REKEY`,
 `BENCHMARK`, `HELP` (case-insensitive).
 Each keyword below only does something for the actions it's listed
 under; giving it elsewhere is silently ignored, not an error, since one
@@ -122,7 +123,7 @@ hard links, so there each is saved as a file.
 
 ```
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> [SNAPID=<id>]
-                       [SUBTREE=<path>] [DRYRUN] [FORCE] [DELETE]
+                       [SUBTREE=<path>] [DRYRUN] [FORCE] [DELETE] [KEEPOLD]
 AmiSnap ACTION=RESTORE REPO=<path> DEST=<path> RESUME [DRYRUN]
 ```
 
@@ -214,10 +215,21 @@ AmiSnap ACTION=RESTORE REPO=Backup:MyRepo DEST=Work: RESUME
   written again. Each is read to make sure.
 - A different `RESTORE` into the same place is refused, as it would leave a
   mixture. `FORCE` does it anyway.
-- There is no undo: files that were replaced are gone.
+- Files that were replaced are gone, unless `KEEPOLD` was given: see
+  [UNDO](#undo).
 - A `SNAPSHOT` of a place with an unfinished restore warns, and leaves
   `amisnap-restore.tmp` out.
 - This doesn't work if `DEST=` is a URL: run the whole `RESTORE` again.
+
+**`KEEPOLD`** keeps what is replaced or deleted, so that [UNDO](#undo) can
+take the restore back. The old files are moved to the drawer `amisnap-undo`
+in `DEST=`.
+
+- `DEST=` needs room for the old files and the new ones.
+- The drawer stays until you delete it or use `UNDO`. While it is there,
+  another `RESTORE` into the same place is refused.
+- `SNAPSHOT` and `COMPARE` leave the drawer out.
+- This doesn't work if `DEST=` is a URL.
 
 **Links** are made last, and replace a file of the same name:
 
@@ -343,6 +355,30 @@ A protected snapshot has a file next to it in the repository, such as
 `snapshots/000045e2041b07f0.keep`, which can also be made or deleted by
 hand. It only stops `PRUNE`: anyone who can write to the repository can
 still delete the files themselves.
+
+## UNDO
+
+```
+AmiSnap ACTION=UNDO DEST=<path> [DRYRUN]
+```
+
+Takes back a `RESTORE` with `KEEPOLD`, finished or cut off. Everything it
+touched gets back its contents, dates, protection bits, comments and links,
+and what it added is deleted. The repository isn't needed. `DRYRUN` lists
+what would happen.
+
+- **Files changed since the restore** aren't lost: they are moved to
+  `amisnap-undo/changed`, and the old ones take their place.
+- A drawer the restore added stays if there is something new in it.
+- If `UNDO` is stopped, or something is in use, run it again.
+- The return code is 5 if anything of the above happened, or there is
+  nothing to undo.
+
+If the restore is what you wanted, delete `amisnap-undo` instead:
+
+```
+1.C:> Delete Work:amisnap-undo ALL FORCE
+```
 
 ## APPLYUAEM
 

@@ -3,6 +3,7 @@
 #define AMISNAP_RESTORE_DELETE_H
 
 #include "extras.h"
+#include "undo_dest.h"
 
 typedef enum {
     AMISNAP_DELETE_DONE, /* or it had gone already */
@@ -11,7 +12,8 @@ typedef enum {
 } amisnap_delete_result;
 
 /* `x` is what is there, protected from deletion or not. A directory must be
- * empty. `*err` is set if it FAILED. */
-amisnap_delete_result amisnap_restore_delete(const char *dest_root, const amisnap_extra *x, long *err);
+ * empty. `keep`: only moves it aside (undo.h), or NULL. `*err` is set if it FAILED. */
+amisnap_delete_result amisnap_restore_delete(const char *dest_root, const amisnap_extra *x,
+                                              amisnap_undo_dest *keep, long *err);
 
 #endif /* AMISNAP_RESTORE_DELETE_H */

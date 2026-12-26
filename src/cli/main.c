@@ -60,6 +60,7 @@
 #include "restore_delete.h"
 #include "restore_link.h"
 #include "restore_meta.h"
+#include "undo_dest.h"
 #include "scan.h"
 #include "socket.h"
 #include "stackswap.h"
@@ -780,6 +781,10 @@ static int snapshot_on_link_skipped(void *user, const char *path, size_t path_le
 static int snapshot_wants(void *user, const char *path, size_t len)
 {
     (void)user;
+    if (amisnap_undo_is_dir(path, len)) {
+        amilog("Left out: " AMISNAP_UNDO_DIR " -- what RESTORE KEEPOLD replaced in SOURCE\n");
+        return 0;
+    }
     if (!amisnap_journal_is_staging(path, len)) return 1;
     amilog("Warning: a RESTORE into SOURCE was not finished -- this snapshot has what it got to\n");
     return 0;
@@ -1877,25 +1882,6 @@ static LONG cmd_applyuaem(const char *source)
 
 /* --- restore ----------------------------------------------------------------- */
 
-static int restore_make_link(void *user, const amisnap_entry_meta *entry)
-{
-    amisnap_restore_meta_ctx *ctx = (amisnap_restore_meta_ctx *)user;
-    char why[84];
-    long err;
-    int rc = amisnap_restore_link(ctx->dest_root, entry, &err);
-
-    if (rc == AMISNAP_LINK_FAILED) {
-        amilog("Cannot make link \"%.*s\" to \"%.*s\" (%s)\n", (int)entry->path_len,
-               (const char *)entry->path, (int)entry->link_len, (const char *)entry->link,
-               fault_text(err, why, sizeof(why)));
-    } else if (rc == AMISNAP_LINK_COPIED) {
-        amilog("Copied \"%.*s\" to \"%.*s\": no hard links here\n", (int)entry->link_len,
-               (const char *)entry->link, (int)entry->path_len, (const char *)entry->path);
-        ctx->links_copied++;
-    }
-    return rc != AMISNAP_LINK_FAILED;
-}
-
 /* "contents, 10 to 12 bytes, date)" and a newline. */
 static void log_diff(unsigned diff, uint64_t was, uint64_t is)
 {
@@ -1983,7 +1969,7 @@ static int compare_on_entry(void *user, const amisnap_entry_meta *entry)
 
 static int compare_wants(void *user, const char *path, size_t len)
 {
-    if (amisnap_journal_is_staging(path, len)) return 0;
+    if (amisnap_journal_is_staging(path, len) || amisnap_undo_is_dir(path, len)) return 0;
     return amisnap_compare_wants(&((compare_ctx *)user)->cmp, (const uint8_t *)path, len);
 }
 
@@ -2032,6 +2018,16 @@ typedef struct {
     amisnap_extras extras;
     unsigned long deleted, not_deleted;
     unsigned long blocked, unread;
+    amisnap_undo_dest undo;
+    int keep_old;         /* `undo` is open */
+    /* For its list: */
+    amisnap_backend *repo;
+    const amisnap_repo_subkeys *subkeys;
+    const char *snapid;
+    const amisnap_restore_options *opts;
+    amisnap_entry_meta root;
+    int have_root;
+    char root_comment[80];
     uint8_t *buf; /* COMPARE_BUF_LEN, for is_there */
     char path[AMISNAP_SCAN_PATH_BUF_LEN + 256];
 } restore_ctx;
@@ -2091,6 +2087,211 @@ static int read_journal(const char *dest, amisnap_journal *out)
     rc = amisnap_journal_decode(data, (size_t)len, out);
     free(data);
     return rc == AMISNAP_OK ? 1 : rc;
+}
+
+static int write_fh(void *user, const void *data, size_t len)
+{
+    return Write((BPTR)user, (APTR)data, (LONG)len) == (LONG)len ? AMISNAP_OK : AMISNAP_ERR_IO;
+}
+
+static int read_fh_at(void *user, uint32_t pos, void *buf, size_t len)
+{
+    BPTR fh = (BPTR)user;
+
+    return Seek(fh, (LONG)pos, OFFSET_BEGINNING) >= 0 && Read(fh, buf, (LONG)len) == (LONG)len ? AMISNAP_OK
+                                                                                              : AMISNAP_ERR_IO;
+}
+
+static int dest_has(const char *dest, const char *name)
+{
+    char path[512];
+    BPTR lock = amisnap_join_amiga_path(dest, (const uint8_t *)name, strlen(name), path, sizeof(path)) == AMISNAP_OK
+                    ? amisnap_quiet_lock(path) : 0;
+
+    if (lock) UnLock(lock);
+    return lock != 0;
+}
+
+/* The list of an earlier RESTORE KEEPOLD into `dest`, or 0. Close() it. */
+static BPTR open_undo_list(const char *dest, amisnap_undo_options *opts)
+{
+    static const char key[] = AMISNAP_UNDO_LIST;
+    char path[512];
+    BPTR fh, lock;
+    LONG size;
+
+    memset(opts, 0, sizeof(*opts));
+    if (amisnap_join_amiga_path(dest, (const uint8_t *)key, sizeof(key) - 1, path, sizeof(path)) != AMISNAP_OK)
+        return 0;
+    lock = amisnap_quiet_lock(path);
+    if (!lock) return 0;
+    UnLock(lock);
+    fh = Open((STRPTR)path, MODE_OLDFILE);
+    if (!fh) return 0;
+    Seek(fh, 0, OFFSET_END);
+    size = Seek(fh, 0, OFFSET_BEGINNING); /* where it was */
+    opts->read_at = read_fh_at;
+    opts->user = (void *)fh;
+    opts->size = size > 0 ? (uint32_t)size : 0;
+    opts->should_abort = check_ctrl_c;
+    return fh;
+}
+
+typedef struct {
+    amisnap_undo_writer w;
+    restore_ctx *rctx;
+    char path[AMISNAP_SCAN_PATH_BUF_LEN];
+} undo_list_ctx;
+
+static int note_entry(void *user, const amisnap_entry_meta *entry)
+{
+    undo_list_ctx *ctx = (undo_list_ctx *)user;
+
+    if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
+    if (entry->path_len >= sizeof(ctx->path)) return AMISNAP_ERR_TOO_LONG;
+    memcpy(ctx->path, entry->path, entry->path_len);
+    ctx->path[entry->path_len] = '\0';
+    return amisnap_undo_note(&ctx->w, &ctx->rctx->undo.fs, ctx->path, entry);
+}
+
+static int note_all(undo_list_ctx *ctx)
+{
+    restore_ctx *rctx = ctx->rctx;
+    const amisnap_restore_options *opts = rctx->opts;
+    amisnap_entry_meta dir;
+    size_t i;
+    int rc = AMISNAP_OK;
+
+    /* SUBTREE: the directories above it are made or changed, too. */
+    memset(&dir, 0, sizeof(dir));
+    dir.type = AMISNAP_ETYPE_DIR;
+    dir.path = opts->subtree_prefix;
+    for (i = 0; rc == AMISNAP_OK && i < opts->subtree_prefix_len; i++) {
+        if (i > 0 && opts->subtree_prefix[i] != '/') continue;
+        dir.path_len = i;
+        rc = note_entry(ctx, &dir);
+    }
+    if (rc == AMISNAP_OK)
+        rc = amisnap_restore_plan(rctx->repo, rctx->subkeys, rctx->snapid, opts, note_entry, ctx);
+    for (i = 0; rc == AMISNAP_OK && i < rctx->extras.count; i++) {
+        const amisnap_extra *x = rctx->extras.list[i];
+
+        if (x->fate == AMISNAP_EXTRA_DELETE) rc = amisnap_undo_note(&ctx->w, &rctx->undo.fs, x->path, NULL);
+    }
+    return rc;
+}
+
+/* restore.h's before_files: undo.h's list, unless a run that was cut off has
+ * written it. */
+static int write_undo_list(void *user)
+{
+    static const char key[] = AMISNAP_UNDO_LIST;
+    restore_ctx *rctx = (restore_ctx *)user;
+    amisnap_undo_options have;
+    amisnap_entry_meta now;
+    struct DateStamp ds;
+    undo_list_ctx *ctx;
+    char path[512], why[84];
+    BPTR fh = open_undo_list(rctx->meta.dest_root, &have);
+    int rc, end;
+
+    if (fh) {
+        rc = amisnap_undo_check(&have);
+        Close(fh);
+        if (rc != AMISNAP_ERR_MALFORMED) return rc;
+    }
+    if (dest_has(rctx->meta.dest_root, AMISNAP_UNDO_OLD)) { /* too late to write it */
+        amilog_err("AmiSnap: " AMISNAP_UNDO_LIST " is damaged or gone, so this RESTORE couldn't be undone any "
+                   "more. The old files are in " AMISNAP_UNDO_OLD ": move the drawer " AMISNAP_UNDO_DIR
+                   " somewhere else, then RESUME finishes the RESTORE\n");
+        return AMISNAP_ERR_MALFORMED;
+    }
+    ctx = (undo_list_ctx *)malloc(sizeof(*ctx));
+    if (!ctx) return AMISNAP_ERR_NOMEM;
+    ctx->rctx = rctx;
+    memset(&now, 0, sizeof(now));
+    DateStamp(&ds);
+    now.date_days = (uint32_t)ds.ds_Days;
+    now.date_mins = (uint32_t)ds.ds_Minute;
+    now.date_ticks = (uint32_t)ds.ds_Tick;
+    rctx->undo.ioerr = 0;
+    rc = rctx->undo.fs.make_dir(rctx->undo.fs.user, AMISNAP_UNDO_DIR);
+    if (rc == AMISNAP_OK)
+        rc = amisnap_join_amiga_path(rctx->meta.dest_root, (const uint8_t *)key, sizeof(key) - 1, path, sizeof(path));
+    if (rc == AMISNAP_OK) {
+        fh = Open((STRPTR)path, MODE_NEWFILE);
+        if (!fh) {
+            rctx->undo.ioerr = IoErr();
+            rc = AMISNAP_ERR_IO;
+        } else {
+            amisnap_undo_begin(&ctx->w, &now, rctx->have_root ? &rctx->root : NULL, write_fh, (void *)fh);
+            rc = note_all(ctx);
+            end = amisnap_undo_end(&ctx->w);
+            if (rc == AMISNAP_OK) rc = end;
+            if (rc == AMISNAP_ERR_IO && !rctx->undo.ioerr) rctx->undo.ioerr = IoErr();
+            if (!Close(fh) && rc == AMISNAP_OK) rc = AMISNAP_ERR_IO;
+        }
+    }
+    free(ctx);
+    if (rc != AMISNAP_OK && rc != AMISNAP_ERR_ABORTED)
+        amilog_err("AmiSnap: cannot write down what is there now (%s): nothing was replaced\n",
+                   rctx->undo.ioerr ? fault_text(rctx->undo.ioerr, why, sizeof(why)) : "see the error below");
+    return rc;
+}
+
+/* restore.h's set_aside. */
+static int restore_set_aside(void *user, const amisnap_entry_meta *entry)
+{
+    restore_ctx *rctx = (restore_ctx *)user;
+    char why[84];
+    int rc;
+
+    if (entry->path_len >= sizeof(rctx->path)) return AMISNAP_ERR_TOO_LONG;
+    memcpy(rctx->path, entry->path, entry->path_len);
+    rctx->path[entry->path_len] = '\0';
+    rc = amisnap_undo_aside(&rctx->undo.fs, rctx->path, 0);
+    if (rc != AMISNAP_OK)
+        amilog_err("AmiSnap: cannot move \"%s\" aside (%s)\n", rctx->path,
+                   fault_text(rctx->undo.ioerr, why, sizeof(why)));
+    return rc;
+}
+
+static int clear_for_link(void *user)
+{
+    restore_ctx *rctx = (restore_ctx *)user;
+
+    if (amisnap_undo_aside(&rctx->undo.fs, rctx->path, 1) == AMISNAP_OK) return 1;
+    SetIoErr(rctx->undo.ioerr);
+    return 0;
+}
+
+static int restore_make_link(void *user, const amisnap_entry_meta *entry)
+{
+    amisnap_restore_meta_ctx *ctx = (amisnap_restore_meta_ctx *)user;
+    char why[84];
+    long err;
+    restore_ctx *rctx = (restore_ctx *)user; /* `meta` is its first */
+    amisnap_link_clear clear;
+    int rc;
+
+    clear.fn = clear_for_link;
+    clear.user = rctx;
+    if (rctx->keep_old && entry->path_len < sizeof(rctx->path)) {
+        memcpy(rctx->path, entry->path, entry->path_len);
+        rctx->path[entry->path_len] = '\0';
+    }
+    rc = amisnap_restore_link(ctx->dest_root, entry, rctx->keep_old ? &clear : NULL, &err);
+
+    if (rc == AMISNAP_LINK_FAILED) {
+        amilog("Cannot make link \"%.*s\" to \"%.*s\" (%s)\n", (int)entry->path_len,
+               (const char *)entry->path, (int)entry->link_len, (const char *)entry->link,
+               fault_text(err, why, sizeof(why)));
+    } else if (rc == AMISNAP_LINK_COPIED) {
+        amilog("Copied \"%.*s\" to \"%.*s\": no hard links here\n", (int)entry->link_len,
+               (const char *)entry->link, (int)entry->path_len, (const char *)entry->path);
+        ctx->links_copied++;
+    }
+    return rc != AMISNAP_LINK_FAILED;
 }
 
 static int extras_report(void *user, const amisnap_entry_meta *was, const amisnap_entry_meta *is, unsigned diff)
@@ -2251,7 +2452,7 @@ static int delete_extras(void *user)
 
         if (e->fate != AMISNAP_EXTRA_DELETE) continue;
         if (check_ctrl_c(NULL)) return AMISNAP_ERR_ABORTED;
-        rc = amisnap_restore_delete(rctx->meta.dest_root, e, &err);
+        rc = amisnap_restore_delete(rctx->meta.dest_root, e, rctx->keep_old ? &rctx->undo : NULL, &err);
         if (rc == AMISNAP_DELETE_DONE) {
             rctx->deleted++;
             continue;
@@ -2339,7 +2540,7 @@ static unsigned long to_kb(uint64_t bytes)
 static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const char *snapid,
                           const char *repo, const char *dest, const char *subtree,
                           const amisnap_restore_options *opts, int list, int force, restore_ctx *with_delete,
-                          int resume)
+                          int resume, int keep_old)
 {
     LONG refused = RETURN_OK;
     plan_ctx *ctx = (plan_ctx *)calloc(1, sizeof(*ctx));
@@ -2363,6 +2564,7 @@ static LONG restore_plan(amisnap_backend *repo_be, const repo_key_ctx *rk, const
     if (!ctx->url) amisnap_dest_get_space(dest, &space);
     amisnap_plan_init(&ctx->plan, space.block_size, space.name_max);
     ctx->plan.skip_same = resume;
+    ctx->plan.keep_old = keep_old;
     if (with_delete) {
         ctx->extras = &with_delete->extras;
         refused = find_extras(repo_be, rk, repo, snapid, dest, subtree, space.name_max,
@@ -2459,7 +2661,8 @@ done:
 }
 
 static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_arg,
-                         const char *subtree, int dryrun, int force, int with_delete, int resume)
+                         const char *subtree, int dryrun, int force, int with_delete, int resume,
+                         int keep_old)
 {
     LONG planned;
     amisnap_backend repo_be, dest_be;
@@ -2482,6 +2685,10 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         amilog_err("AmiSnap: DELETE doesn't work with a URL as DEST\n");
         return RETURN_ERROR;
     }
+    if (keep_old && is_url(dest)) {
+        amilog_err("AmiSnap: KEEPOLD doesn't work with a URL as DEST\n");
+        return RETURN_ERROR;
+    }
     if (resume && is_url(dest)) {
         amilog_err("AmiSnap: RESUME doesn't work with a URL as DEST -- run the whole RESTORE again\n");
         return RETURN_ERROR;
@@ -2498,6 +2705,17 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     if (resume && !unfinished) {
         amilog("There is no unfinished RESTORE in \"%s\"\n", dest);
         return RETURN_WARN;
+    }
+    if (!is_url(dest) && !unfinished && !dryrun && dest_has(dest, AMISNAP_UNDO_DIR)) {
+        amilog_err("AmiSnap: \"%s\" still has what an earlier RESTORE replaced, in the drawer " AMISNAP_UNDO_DIR
+                   ". ACTION=UNDO takes that RESTORE back; or delete or move the drawer. Nothing was "
+                   "written\n", dest);
+        return RETURN_ERROR;
+    }
+    if (resume && keep_old && !left.keep_old) {
+        amilog_err("AmiSnap: that RESTORE was begun without KEEPOLD: it is too late for that\n");
+        amisnap_journal_free(&left);
+        return RETURN_ERROR;
     }
     if (resume && ((snapid_arg && strcmp(snapid_arg, left.snapid) != 0) || (with_delete && !left.with_delete) ||
                    (subtree && strcmp(subtree, left.subtree ? left.subtree : "") != 0))) {
@@ -2535,12 +2753,15 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     memset(&journal, 0, sizeof(journal));
     memcpy(journal.snapid, snapid, sizeof(journal.snapid));
     journal.with_delete = with_delete;
+    if (unfinished && left.keep_old) keep_old = 1; /* or it can't be undone any more */
+    journal.keep_old = keep_old;
     journal.subtree = (char *)subtree;
     if (unfinished && !amisnap_journal_same(&journal, &left)) {
-        amilog_err("AmiSnap: an earlier RESTORE of %s into \"%s\" was not finished: RESUME finishes it\n",
-                   left.snapid, dest);
-        if (!force && !dryrun) {
-            amilog_err("AmiSnap: nothing was written. FORCE starts this one instead\n");
+        amilog_err("AmiSnap: an earlier RESTORE of %s into \"%s\" was not finished: RESUME finishes it%s\n",
+                   left.snapid, dest, left.keep_old ? ", ACTION=UNDO takes it back" : "");
+        if ((!force || left.keep_old) && !dryrun) {
+            amilog_err("AmiSnap: nothing was written%s\n",
+                       left.keep_old ? "" : ". FORCE starts this one instead");
             amisnap_backend_close(&repo_be);
             return RETURN_ERROR;
         }
@@ -2569,7 +2790,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     opts.should_abort = check_ctrl_c;
 
     planned = restore_plan(&repo_be, &rk, snapid, repo, dest, subtree, &opts, dryrun, force,
-                           with_delete ? &rctx : NULL, resume);
+                           with_delete ? &rctx : NULL, resume, keep_old);
     if (planned >= RETURN_ERROR || dryrun) {
         amisnap_extras_free(&rctx.extras);
         amisnap_backend_close(&repo_be);
@@ -2589,6 +2810,31 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         }
         opts.journal = &note;
     }
+    if (keep_old) {
+        rctx.keep_old = 1;
+        meta->keep_links = 1;
+        rctx.repo = &repo_be;
+        rctx.subkeys = rk.have ? &rk.sk : NULL;
+        rctx.snapid = snapid;
+        rctx.opts = &opts;
+        opts.before_files = write_undo_list;
+        opts.set_aside = restore_set_aside;
+        rc = amisnap_undo_dest_open(&rctx.undo, dest);
+        if (rc == AMISNAP_OK && rctx.undo.fs.look(rctx.undo.fs.user, "", &rctx.root) == 1) {
+            rctx.have_root = 1;
+            memcpy(rctx.root_comment, rctx.root.comment, rctx.root.comment_len);
+            rctx.root.comment = (const uint8_t *)rctx.root_comment;
+        }
+        if (rc != AMISNAP_OK) {
+            amilog_err("AmiSnap: not enough memory\n");
+            amisnap_undo_dest_close(&rctx.undo);
+            free(rctx.buf);
+            amisnap_buf_free(&note);
+            amisnap_extras_free(&rctx.extras);
+            amisnap_backend_close(&repo_be);
+            return RETURN_FAIL;
+        }
+    }
 
     /* Not before: it makes DEST. */
     rc = open_backend(dest, &dest_be);
@@ -2597,6 +2843,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         amisnap_extras_free(&rctx.extras);
         free(rctx.buf);
         if (opts.journal) amisnap_buf_free(&note);
+        if (keep_old) amisnap_undo_dest_close(&rctx.undo);
         amisnap_backend_close(&repo_be);
         return RETURN_FAIL;
     }
@@ -2608,6 +2855,7 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
     amisnap_extras_free(&rctx.extras);
     free(rctx.buf);
     if (opts.journal) amisnap_buf_free(&note);
+    if (keep_old) amisnap_undo_dest_close(&rctx.undo);
 
     if (rc == AMISNAP_ERR_CRITICAL_TAG)
         amilog_err("AmiSnap: snapshot %s uses something this version doesn't have: a newer AmiSnap "
@@ -2618,7 +2866,8 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
                 snapid, rc, (unsigned long)result.dirs_created, (unsigned long)result.files_written);
         if (with_delete) amilog_err("AmiSnap: %lu deleted before the failure\n", rctx.deleted);
         if (result.unfinished || unfinished)
-            amilog_err("AmiSnap: \"%s\" is now partly restored. RESTORE with RESUME finishes it\n", dest);
+            amilog_err("AmiSnap: \"%s\" is now partly restored. RESTORE with RESUME finishes it%s\n", dest,
+                       keep_old ? ", ACTION=UNDO takes it back" : "");
         return RETURN_FAIL;
     }
 
@@ -2631,6 +2880,9 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         amilog("Already there: %lu files\n", (unsigned long)result.files_there);
     if (with_delete)
         amilog("Deleted: %lu, not deleted: %lu\n", rctx.deleted, rctx.not_deleted);
+    if (keep_old)
+        amilog("What was replaced or deleted is in " AMISNAP_UNDO_DIR ": ACTION=UNDO takes this RESTORE back. "
+               "If all is well, delete that drawer\n");
     if (result.links_made > 0)
         amilog("Links: %lu made, %lu of them as copies\n", (unsigned long)result.links_made,
                (unsigned long)meta->links_copied);
@@ -2649,6 +2901,118 @@ static LONG cmd_restore(const char *repo, const char *dest, const char *snapid_a
         meta->totals.owner_failed > 0)
         return RETURN_WARN;
     return RETURN_OK;
+}
+
+/* --- undo --------------------------------------------------------------- */
+
+typedef struct {
+    amisnap_undo_dest dest;
+    int dryrun;
+} undo_ctx;
+
+static void undo_say(void *user, amisnap_undo_event what, const char *path)
+{
+    undo_ctx *ctx = (undo_ctx *)user;
+    char why[84];
+
+    switch (what) {
+    case AMISNAP_UNDO_REMOVE:
+        amilog("Delete: %s\n", path);
+        break;
+    case AMISNAP_UNDO_BRING:
+        amilog("Bring back: %s\n", path);
+        break;
+    case AMISNAP_UNDO_CHANGED:
+        amilog("Changed since the RESTORE: %s -- %s to " AMISNAP_UNDO_DIR "/changed\n", path,
+               ctx->dryrun ? "would be moved" : "moved");
+        break;
+    case AMISNAP_UNDO_NOT_EMPTY:
+        amilog("Not deleted: %s (%s)\n", path, fault_text(ctx->dest.ioerr, why, sizeof(why)));
+        break;
+    case AMISNAP_UNDO_FAILED:
+        amilog("Not undone: %s (%s)\n", path, fault_text(ctx->dest.ioerr, why, sizeof(why)));
+        break;
+    }
+}
+
+static LONG cmd_undo(const char *dest, int dryrun)
+{
+    static undo_ctx ctx;
+    amisnap_undo_options opts;
+    amisnap_undo_result result;
+    amisnap_entry_meta root;
+    amisnap_journal journal;
+    amisnap_backend be;
+    int unfinished, rc, nothing = 0;
+    BPTR fh;
+
+    if (!dest || is_url(dest)) {
+        amilog_err("AmiSnap: UNDO needs DEST=<path>%s\n", dest ? ", not a URL" : "");
+        return RETURN_ERROR;
+    }
+    unfinished = read_journal(dest, &journal);
+    amisnap_journal_free(&journal);
+    fh = open_undo_list(dest, &opts);
+    if (unfinished == 1 && !journal.keep_old) {
+        if (fh) Close(fh);
+        amilog_err("AmiSnap: the unfinished RESTORE in \"%s\" was begun without KEEPOLD, so it can't be undone. "
+                   "RESTORE with RESUME finishes it\n", dest);
+        return RETURN_ERROR;
+    }
+    if (!fh && unfinished == 0) {
+        amilog("There is nothing to undo in \"%s\"\n", dest);
+        return RETURN_WARN;
+    }
+    rc = fh ? amisnap_undo_check(&opts) : AMISNAP_ERR_MALFORMED;
+    /* The list is whole before anything else is changed. */
+    if (rc == AMISNAP_ERR_MALFORMED && unfinished == 1 && !dest_has(dest, AMISNAP_UNDO_OLD)) {
+        nothing = 1;
+        rc = AMISNAP_OK;
+    }
+    if (rc != AMISNAP_OK) {
+        if (fh) Close(fh);
+        amilog_err("AmiSnap: cannot read what was in \"%s\" before (error %d). Nothing was changed. The old files "
+                   "are in " AMISNAP_UNDO_DIR "/old\n", dest, rc);
+        return RETURN_FAIL;
+    }
+
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&result, 0, sizeof(result));
+    memset(&root, 0, sizeof(root));
+    ctx.dryrun = dryrun;
+    opts.unfinished = unfinished != 0;
+    opts.dry_run = dryrun;
+    opts.say = undo_say;
+    rc = amisnap_undo_dest_open(&ctx.dest, dest);
+    if (rc == AMISNAP_OK && !nothing) {
+        opts.say_user = &ctx;
+        rc = amisnap_undo_run(&ctx.dest.fs, &opts, &root, &result);
+    }
+    if (fh) Close(fh);
+    if (rc == AMISNAP_OK && !dryrun && !result.failed) {
+        rc = open_backend(dest, &be);
+        if (rc == AMISNAP_OK) {
+            rc = amisnap_undo_finish(&ctx.dest.fs, &be, nothing ? NULL : &root);
+            amisnap_backend_close(&be);
+        }
+    }
+    free((void *)root.comment);
+    amisnap_undo_dest_close(&ctx.dest);
+    if (rc != AMISNAP_OK) {
+        amilog_err("AmiSnap: UNDO in \"%s\" stopped (error %d) -- run it again to finish it\n", dest, rc);
+        return RETURN_FAIL;
+    }
+    if (nothing) {
+        amilog("The RESTORE had not changed anything yet\n");
+        return RETURN_OK;
+    }
+    amilog("Undo %s: %lu brought back, %lu deleted%s\n", dest, (unsigned long)result.brought,
+           (unsigned long)result.removed, dryrun ? " -- nothing was changed (DRYRUN)" : "");
+    if (result.failed)
+        amilog_err("AmiSnap: %lu could not be undone (see above): run UNDO again\n", (unsigned long)result.failed);
+    if (result.left && !result.failed)
+        amilog("Some old files are still in " AMISNAP_UNDO_DIR "/old: they were not on the list\n");
+    return result.failed || result.changed || result.not_empty || result.left ? RETURN_WARN : RETURN_OK;
 }
 
 /* --- init ------------------------------------------------------------- */
@@ -3501,10 +3865,10 @@ static LONG cmd_benchmark(const char *repo, const char *source, const LONG *size
 
 /* --- dispatch --------------------------------------------------------- */
 
-#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K,DELETE/S,RESUME/S"
+#define TEMPLATE "ACTION/A,SOURCE/K,REPO/K,DEST/K,SNAPID/K,SUBTREE/K,COMMENT/K,FULL/S,LOG/K,KEEP_LAST/K/N,PARANOID/S,PASSPHRASE/S,COMPRESS/K,TLS13/S,TLSINSECURE/S,CIPHERS/K,EXCLUDE/K,SIZE/K/N,NOARCHIVEBIT/S,DRYRUN/S,FORCE/S,AGAINST/K,DELETE/S,RESUME/S,KEEPOLD/S"
 enum { ARG_ACTION, ARG_SOURCE, ARG_REPO, ARG_DEST, ARG_SNAPID, ARG_SUBTREE, ARG_COMMENT, ARG_FULL, ARG_LOG,
        ARG_KEEP_LAST, ARG_PARANOID, ARG_PASSPHRASE, ARG_COMPRESS, ARG_TLS13, ARG_TLSINSECURE, ARG_CIPHERS, ARG_EXCLUDE,
-       ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE, ARG_AGAINST, ARG_DELETE, ARG_RESUME,
+       ARG_SIZE, ARG_NOARCHIVEBIT, ARG_DRYRUN, ARG_FORCE, ARG_AGAINST, ARG_DELETE, ARG_RESUME, ARG_KEEPOLD,
        ARG_COUNT };
 
 /* Second "?" at the ReadArgs() prompt prints this (RDA_ExtHelp,
@@ -3523,7 +3887,10 @@ static const char exthelp[] =
     "             lists what would change; FORCE goes ahead though\n"
     "             DEST seems to be too full; DELETE deletes what is in\n"
     "             DEST but not in the snapshot (try DRYRUN first);\n"
-    "             RESUME finishes one that was cut off\n"
+    "             RESUME finishes one that was cut off; KEEPOLD keeps\n"
+    "             what is replaced or deleted, for UNDO\n"
+    "  UNDO       take back a RESTORE with KEEPOLD -- DEST required;\n"
+    "             DRYRUN only lists what would change\n"
     "  COMPARE    list what changed since a snapshot -- REPO required;\n"
     "             SNAPID (default latest), SOURCE (default: where the\n"
     "             snapshot was taken), SUBTREE optional; FULL reads\n"
@@ -3651,7 +4018,10 @@ static int real_main(void *arg)
     } else if (str_ieq(action, "RESTORE")) {
         rc = cmd_restore((const char *)args[ARG_REPO], (const char *)args[ARG_DEST],
                           (const char *)args[ARG_SNAPID], (const char *)args[ARG_SUBTREE],
-                          args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0, args[ARG_DELETE] != 0, args[ARG_RESUME] != 0);
+                          args[ARG_DRYRUN] != 0, args[ARG_FORCE] != 0, args[ARG_DELETE] != 0, args[ARG_RESUME] != 0,
+                          args[ARG_KEEPOLD] != 0);
+    } else if (str_ieq(action, "UNDO")) {
+        rc = cmd_undo((const char *)args[ARG_DEST], args[ARG_DRYRUN] != 0);
     } else if (str_ieq(action, "COMPARE")) {
         rc = cmd_compare((const char *)args[ARG_REPO], (const char *)args[ARG_SOURCE],
                           (const char *)args[ARG_SNAPID], (const char *)args[ARG_AGAINST],
@@ -3683,7 +4053,7 @@ static int real_main(void *arg)
         rc = RETURN_OK;
     } else {
         amilog_err("AmiSnap: unknown ACTION \"%s\" -- expected SNAPSHOT, RESTORE, COMPARE, LIST, VERIFY, "
-                       "PRUNE, PROTECT, UNPROTECT, APPLYUAEM, INIT, REKEY, BENCHMARK, or HELP\n",
+                       "UNDO, PRUNE, PROTECT, UNPROTECT, APPLYUAEM, INIT, REKEY, BENCHMARK, or HELP\n",
                    action ? action : "");
         rc = RETURN_ERROR;
     }

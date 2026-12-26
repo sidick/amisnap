@@ -22,8 +22,9 @@ static int make(const char *path, LONG dest, LONG soft, LONG *err)
     return 0;
 }
 
-static int delete_old(const char *path)
+static int delete_old(const amisnap_link_clear *clear, const char *path)
 {
+    if (clear) return clear->fn(clear->user);
     return DeleteFile((STRPTR)path) ||
            (IoErr() == ERROR_DELETE_PROTECTED && amisnap_restore_unprotect(path) && DeleteFile((STRPTR)path));
 }
@@ -31,7 +32,7 @@ static int delete_old(const char *path)
 /* Deletes what has the name only once a link of this kind has been made next
  * to nothing else, in the root: a filesystem without links must not cost a
  * file. */
-static int make_replacing(const char *dest_root, const char *path, char *scratch, LONG dest, LONG soft,
+static int make_replacing(const amisnap_link_clear *clear, const char *dest_root, const char *path, char *scratch, LONG dest, LONG soft,
                           LONG *err)
 {
     static const char probe[] = PROBE_NAME;
@@ -44,7 +45,7 @@ static int make_replacing(const char *dest_root, const char *path, char *scratch
         return 0;
     if (!make(scratch, dest, soft, err)) return 0;
     DeleteFile((STRPTR)scratch);
-    if (!delete_old(path)) {
+    if (!delete_old(clear, path)) {
         *err = IoErr();
         return 0;
     }
@@ -52,7 +53,7 @@ static int make_replacing(const char *dest_root, const char *path, char *scratch
 }
 
 /* Copies the file behind `lock`, metadata included. */
-static int copy_file(BPTR lock, const char *from, const char *to, char *buf, LONG *err)
+static int copy_file(const amisnap_link_clear *clear, BPTR lock, const char *from, const char *to, char *buf, LONG *err)
 {
     struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     BPTR in = 0, out = 0;
@@ -69,7 +70,7 @@ static int copy_file(BPTR lock, const char *from, const char *to, char *buf, LON
     in = Open((STRPTR)from, MODE_OLDFILE);
     if (!in) goto fail;
     /* Never write into what is there: it may be a link to something else. */
-    if (!delete_old(to) && IoErr() != ERROR_OBJECT_NOT_FOUND) goto fail;
+    if (!delete_old(clear, to) && IoErr() != ERROR_OBJECT_NOT_FOUND) goto fail;
     out = Open((STRPTR)to, MODE_NEWFILE);
     if (!out) goto fail;
     while ((n = Read(in, buf, PATH_LEN)) > 0)
@@ -109,7 +110,7 @@ done:
     return ok;
 }
 
-static int hard_link(const char *dest_root, const char *path, const char *target, char *scratch, LONG *err)
+static int hard_link(const amisnap_link_clear *clear, const char *dest_root, const char *path, const char *target, char *scratch, LONG *err)
 {
     BPTR lock = Lock((STRPTR)target, ACCESS_READ), old;
     int rc = AMISNAP_LINK_FAILED;
@@ -127,15 +128,16 @@ static int hard_link(const char *dest_root, const char *path, const char *target
     if (rc == AMISNAP_LINK_FAILED) {
         LONG copy_err;
 
-        if (make_replacing(dest_root, path, scratch, (LONG)lock, LINK_HARD, err)) rc = AMISNAP_LINK_MADE;
-        else if (copy_file(lock, target, path, scratch, &copy_err)) rc = AMISNAP_LINK_COPIED;
+        if (make_replacing(clear, dest_root, path, scratch, (LONG)lock, LINK_HARD, err)) rc = AMISNAP_LINK_MADE;
+        else if (copy_file(clear, lock, target, path, scratch, &copy_err)) rc = AMISNAP_LINK_COPIED;
         else if (copy_err != ERROR_OBJECT_WRONG_TYPE) *err = copy_err;
     }
     UnLock(lock);
     return rc;
 }
 
-int amisnap_restore_link(const char *dest_root, const amisnap_entry_meta *entry, long *err)
+int amisnap_restore_link(const char *dest_root, const amisnap_entry_meta *entry,
+                          const amisnap_link_clear *clear, long *err)
 {
     char *buf = (char *)malloc(3 * PATH_LEN);
     char *path = buf, *target = buf + PATH_LEN, *scratch = buf + 2 * PATH_LEN;
@@ -152,12 +154,12 @@ int amisnap_restore_link(const char *dest_root, const amisnap_entry_meta *entry,
     } else if (entry->type == AMISNAP_ETYPE_SOFTLINK) {
         memcpy(target, entry->link, entry->link_len);
         target[entry->link_len] = '\0';
-        if (make_replacing(dest_root, path, scratch, (LONG)target, LINK_SOFT, &e)) rc = AMISNAP_LINK_MADE;
+        if (make_replacing(clear, dest_root, path, scratch, (LONG)target, LINK_SOFT, &e)) rc = AMISNAP_LINK_MADE;
     } else if (amisnap_join_amiga_path(dest_root, entry->link, entry->link_len, target, PATH_LEN) !=
                AMISNAP_OK) {
         e = ERROR_LINE_TOO_LONG;
     } else {
-        rc = hard_link(dest_root, path, target, scratch, &e);
+        rc = hard_link(clear, dest_root, path, target, scratch, &e);
     }
     free(buf);
     *err = e;

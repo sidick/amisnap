@@ -173,5 +173,5 @@ int amisnap_restore_meta_unprotect(void *user, const amisnap_entry_meta *entry)
 
     return amisnap_join_amiga_path(ctx->dest_root, entry->path, entry->path_len, path, sizeof(path)) ==
                AMISNAP_OK &&
-           (delete_link(path) || amisnap_restore_unprotect(path));
+           ((!ctx->keep_links && delete_link(path)) || amisnap_restore_unprotect(path));
 }

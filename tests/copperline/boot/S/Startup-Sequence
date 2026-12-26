@@ -85,6 +85,28 @@ links SPOIL Restored:Del JOURNAL
 AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del FORCE LOG=Results:resume-bad.log
 AmiSnap ACTION=SNAPSHOT SOURCE=Restored:Del REPO=RAM:Unfinished LOG=Results:snapshot-unfinished.log
 links SPOIL Restored:Del UNJOURNAL
+links SPOIL Restored:Del EXTRA
+links SPOIL Restored:Del SWAP
+links SHOW Restored:Del Results:undo-before.log ALL
+interrupt Del/D/sub AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE KEEPOLD LOG=Results:undo-break.log
+AmiSnap ACTION=UNDO DEST=Restored:Del DRYRUN LOG=Results:undo-dry.log
+AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo.log
+links SHOW Restored:Del Results:undo-after.log ALL
+links SPOIL Restored:Del EDIT
+links SHOW Restored:Del Results:undo2-before.log ALL
+interrupt exclude AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE KEEPOLD LOG=Results:undo2-break.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del RESUME LOG=Results:undo2-resume.log
+AmiSnap ACTION=COMPARE REPO=Repo: SOURCE=Restored:Del SNAPID=0000ffff00000002 FULL LOG=Results:undo2-compare.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del FORCE LOG=Results:undo2-refused.log
+AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo2.log
+links SHOW Restored:Del Results:undo2-after.log ALL
+AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo-none.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del DELETE FORCE LOG=Results:undo-last.log
+interrupt exclude AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del KEEPOLD LOG=Results:undo3-break.log
+links SPOIL Restored:Del CUT
+AmiSnap ACTION=UNDO DEST=Restored:Del LOG=Results:undo3-cut.log
+AmiSnap ACTION=RESTORE REPO=Repo: DEST=Restored:Del RESUME LOG=Results:undo3-resume.log
+links SPOIL Restored:Del UNCUT
 links SPOIL Restored:Del WIPE
 interrupt Links/exclude AmiSnap ACTION=SNAPSHOT SOURCE=Source:Links REPO=Repo: PARANOID LOG=Results:break-snapshot.log
 interrupt .mf AmiSnap ACTION=VERIFY REPO=Repo: LOG=Results:break-verify.log

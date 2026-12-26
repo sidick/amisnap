@@ -12,7 +12,9 @@
  * `links SPOIL <root> REPO`, `LINK`, `JOURNAL`  another repository, a link in
  *                            a drawer's place, a broken journal; UN... undoes
  * `links SPOIL <root> SWAP`  a link where there was a file, to that file
- * `links SHOW <root> <log>`  writes what is there: type, target, date, comment
+ * `links SPOIL <root> CUT`  damages the list of a RESTORE KEEPOLD
+ * `links SHOW <root> <log> [ALL]`  writes what is there: type, target, date,
+ *                            comment; ALL: protection and dates of each, too
  *
  * Never shipped -- same convention as this repo's own stage.c.
  */
@@ -93,7 +95,7 @@ static void wipe(const char *root)
 {
     static const char *const names[] = {
         "A", "E/hard", "E/up", "harddir", "outside", "x", "soft", "dangling", "exclude", "D/orig", "D/new", "D/sub/deep", "D/sub",
-        "Skip/x", "Skip", "outsidedir/x", "outsidedir", "D", "E", ""
+        "Skip/more", "Skip/x", "Skip", "outsidedir/x", "outsidedir", "D", "E", ""
     };
     char a[200];
     size_t i;
@@ -173,6 +175,24 @@ static void special(const char *root, const char *what)
         if (Rename((STRPTR)a, (STRPTR)b)) soft(a, b);
         return;
     }
+    if (strcmp(what, "CUT") == 0) { /* undo.h's list, cut short */
+        sprintf(a, "%s/amisnap-undo/list", root);
+        put(a, "AmiSnap undo 1\n");
+        return;
+    }
+    if (strcmp(what, "UNCUT") == 0) { /* all of that drawer, and the journal's */
+        static const char *const names[] = {
+            "amisnap-undo/old/D/orig", "amisnap-undo/old/D", "amisnap-undo/old", "amisnap-undo/list",
+            "amisnap-undo", "amisnap-restore.tmp/journal", "amisnap-restore.tmp"
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            sprintf(a, "%s/%s", root, names[i]);
+            if (!DeleteFile((STRPTR)a)) printf("cannot delete %s\n", a);
+        }
+        return;
+    }
     if (strstr(what, "REPO")) {
         sprintf(a, "%s/snapshots", root);
         sprintf(b, "%s/0123456789abcdef.mf", a);
@@ -233,6 +253,8 @@ static void unfill(void)
     }
 }
 
+static int show_all;
+
 static void show(FILE *log, const char *root, const char *sub)
 {
     static struct FileInfoBlock *fib;
@@ -258,8 +280,12 @@ static void show(FILE *log, const char *root, const char *sub)
             if (!l || !NameFromLock(l, (STRPTR)text, sizeof(text))) strcpy(text, "?");
             if (l) UnLock(l);
         }
-        fprintf(log, "%s/%s type=%ld size=%ld -> %s \"%s\"\n", sub, (char *)fib->fib_FileName, (long)type,
+        fprintf(log, "%s/%s type=%ld size=%ld -> %s \"%s\"", sub, (char *)fib->fib_FileName, (long)type,
                 (long)fib->fib_Size, text, (char *)fib->fib_Comment);
+        if (show_all)
+            fprintf(log, " prot=%lx date=%ld,%ld,%ld", (long)fib->fib_Protection, (long)fib->fib_Date.ds_Days,
+                    (long)fib->fib_Date.ds_Minute, (long)fib->fib_Date.ds_Tick);
+        fprintf(log, "\n");
     }
     FreeDosObject(DOS_FIB, fib);
     UnLock(d);
@@ -276,14 +302,17 @@ int main(int argc, char **argv)
     else if (argc == 4 && strcmp(argv[3], "EDIT") == 0) edit(argv[2]);
     else if (argc == 4 && strcmp(argv[3], "EXTRA") == 0) extra(argv[2]);
     else if (argc == 4 && (strstr(argv[3], "REPO") || strcmp(argv[3], "LINK") == 0 || strcmp(argv[3], "SWAP") == 0 ||
+                           strstr(argv[3], "CUT") ||
                            (strstr(argv[3], "JOURNAL")))) special(argv[2], argv[3]);
     else if (argc == 4 && strcmp(argv[3], "FILL") == 0) { unfill(); if (atol(argv[2]) > 0) fill(atol(argv[2])); }
-    else if (argc == 4 && (log = fopen(argv[3], "w")) != NULL) {
+    else if (argc >= 4 && (log = fopen(argv[3], "w")) != NULL) {
+        show_all = argc == 5;
         show(log, argv[2], "");
         show(log, argv[2], "/D");
         show(log, argv[2], "/E");
         if (strstr(argv[2], "Del")) {
             show(log, argv[2], "/Skip");
+            if (show_all) show(log, argv[2], "/D/sub");
             show(log, argv[2], "/outsidedir");
         }
         fprintf(log, "links: end\n");

@@ -43,12 +43,17 @@ static void text_tests(void)
     TEST_CHECK(amisnap_journal_decode(b.data, b.len, &k) == AMISNAP_OK);
     TEST_CHECK(amisnap_journal_same(&j, &k) && k.with_delete && strcmp(k.subtree, j.subtree) == 0);
     amisnap_journal_free(&k);
+    k = j;
+    k.keep_old = 1;
+    TEST_CHECK(!amisnap_journal_same(&j, &k));
     /* Cut short, or with something more, it is not a journal. */
     for (i = 0; i < b.len; i++) {
         if (i == 75) continue; /* a shorter path that ends in END */
         TEST_CHECK(amisnap_journal_decode(b.data, i, &k) == AMISNAP_ERR_MALFORMED);
     }
     amisnap_buf_free(&b);
+    TEST_CHECK(decode("AmiSnap unfinished restore 1\nSNAPID 0123456789abcdef\nDELETE\nKEEPOLD\nEND\n", &k) == AMISNAP_OK);
+    TEST_CHECK(k.with_delete && k.keep_old);
     TEST_CHECK(decode("AmiSnap unfinished restore 1\nSNAPID 0123456789abcdef\nUNDO\nEND\n", &k) == AMISNAP_ERR_MALFORMED);
     TEST_CHECK(decode("AmiSnap unfinished restore 2\nSNAPID 0123456789abcdef\nEND\n", &k) == AMISNAP_ERR_MALFORMED);
     TEST_CHECK(decode("AmiSnap unfinished restore 1\nSNAPID 0123456789abcdeg\nEND\n", &k) == AMISNAP_ERR_MALFORMED);

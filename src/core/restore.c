@@ -118,6 +118,11 @@ static int entry_path_is_safe(const uint8_t *path, size_t path_len)
     return 1;
 }
 
+static int set_aside(restore_ctx *rc, const amisnap_entry_meta *entry)
+{
+    return rc->opts && rc->opts->set_aside ? rc->opts->set_aside(rc->opts->user, entry) : AMISNAP_OK;
+}
+
 /* Streams each content object straight to the destination via
  * backend.h's put_begin/put_append/put_finish rather than accumulating
  * the whole reconstructed file into one buffer first -- for a file
@@ -135,7 +140,8 @@ static int restore_file(restore_ctx *rc, const amisnap_entry_meta *entry, const 
     int status;
 
     if (entry->content_count == 0) {
-        status = amisnap_backend_put(rc->dest, key, NULL, 0);
+        status = set_aside(rc, entry);
+        if (status == AMISNAP_OK) status = amisnap_backend_put(rc->dest, key, NULL, 0);
         if (status == AMISNAP_OK)
             rc->result->files_written++;
         return status;
@@ -162,6 +168,8 @@ static int restore_file(restore_ctx *rc, const amisnap_entry_meta *entry, const 
         if (status != AMISNAP_OK) { amisnap_backend_put_abort(rc->dest, handle); return status; }
     }
 
+    status = set_aside(rc, entry);
+    if (status != AMISNAP_OK) { amisnap_backend_put_abort(rc->dest, handle); return status; }
     status = amisnap_backend_put_finish(rc->dest, handle);
     if (status == AMISNAP_OK) {
         rc->result->files_written++;
@@ -222,19 +230,30 @@ static void clear_staging(amisnap_backend *dest)
     amisnap_buf_free(&names);
 }
 
+int amisnap_restore_forget(amisnap_backend *dest)
+{
+    int status;
+
+    clear_staging(dest);
+    status = amisnap_backend_remove(dest, AMISNAP_JOURNAL_KEY);
+    amisnap_backend_remove(dest, AMISNAP_RESTORE_STAGING);
+    return status == AMISNAP_ERR_NOT_FOUND ? AMISNAP_OK : status;
+}
+
 static int start_work(restore_ctx *rc)
 {
     const amisnap_buf *journal = rc->opts ? rc->opts->journal : NULL;
     int status;
 
     rc->working = 1;
-    if (!journal) return AMISNAP_OK;
+    if (!journal) return rc->opts && rc->opts->before_files ? rc->opts->before_files(rc->opts->user) : AMISNAP_OK;
     clear_staging(rc->dest);
     status = amisnap_backend_put(rc->dest, AMISNAP_JOURNAL_KEY, journal->data, journal->len);
     if (status != AMISNAP_OK) { /* nothing was begun */
         amisnap_backend_remove(rc->dest, AMISNAP_RESTORE_STAGING);
         rc->working = 0;
     }
+    if (status == AMISNAP_OK && rc->opts->before_files) status = rc->opts->before_files(rc->opts->user);
     return status;
 }
 

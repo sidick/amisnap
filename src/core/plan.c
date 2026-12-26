@@ -65,12 +65,14 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
     while (i > 0 && entry->path[i - 1] != '/') i--;
     step.name_cut = p->name_max && entry->path_len - i > p->name_max;
     if (step.name_cut) p->names_cut++;
+    /* On a resumed run the list and the drawers may be there already. */
+    if (p->keep_old && !p->skip_same) p->list_bytes += 63 + entry->path_len;
 
     if (!is_dir && entry->type != AMISNAP_ETYPE_FILE) {
         step.action = AMISNAP_PLAN_LINK;
         p->links++;
         /* What it replaces may be a link: then nothing much gets free. */
-        if (!old->present) take(p, p->block_size ? 1 : 0);
+        if (!old->present || p->keep_old) take(p, p->block_size ? 1 : 0);
         return step;
     }
 
@@ -99,7 +101,7 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
     take(p, file_cost(p, entry->size));
     if (!old->present) p->new_files++;
     else {
-        p->net -= file_cost(p, old->size);
+        if (!p->keep_old) p->net -= file_cost(p, old->size);
         if (step.diff) p->changed_files++;
         else p->same_files++;
     }
@@ -108,6 +110,10 @@ amisnap_plan_step amisnap_plan_add(amisnap_plan *p, const amisnap_entry_meta *en
 
 uint64_t amisnap_plan_need(const amisnap_plan *p)
 {
-    if (p->peak <= 0) return 0;
-    return (uint64_t)p->peak * (p->block_size ? p->block_size : 1);
+    int64_t peak = p->peak;
+
+    /* The list, and the drawers it and what is replaced are in. */
+    if (p->list_bytes) peak += file_cost(p, p->list_bytes) + (p->block_size ? 1 : 0);
+    if (peak <= 0) return 0;
+    return (uint64_t)peak * (p->block_size ? p->block_size : 1);
 }

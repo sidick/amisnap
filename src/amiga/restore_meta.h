@@ -82,6 +82,7 @@ typedef struct {
     const char *dest_root;
     amisnap_restore_meta_result totals;
     size_t links_copied; /* for the caller's use */
+    int keep_links;      /* what is in the way isn't unprotect's to delete */
 } amisnap_restore_meta_ctx;
 
 void amisnap_restore_meta_on_entry(void *user, const amisnap_entry_meta *entry);

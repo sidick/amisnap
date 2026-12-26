@@ -26,6 +26,9 @@ will follow the project's usual `VERSION.REVISION` scheme
   unless asked for; see [RESTORE](CLI-Reference.md#restore). It needs a
   snapshot taken by this version or later.
 - **`RESTORE RESUME`**: finishes a restore that was cut off.
+- **`RESTORE KEEPOLD`** and **`UNDO`**: keep what a restore replaces or
+  deletes, and take the restore back. See
+  [UNDO](CLI-Reference.md#undo).
 - Fixed: `RESTORE` failed if a soft link stood where a file was to go.
 - Fixed: Ctrl-C could end AmiSnap on the spot and leave the repository
   locked. It now stops cleanly.

@@ -35,7 +35,8 @@ static int unchanged(const char *path, const amisnap_extra *x, struct FileInfoBl
            (uint32_t)fib->fib_Date.ds_Tick == x->date_ticks;
 }
 
-amisnap_delete_result amisnap_restore_delete(const char *dest_root, const amisnap_extra *x, long *err)
+amisnap_delete_result amisnap_restore_delete(const char *dest_root, const amisnap_extra *x,
+                                              amisnap_undo_dest *keep, long *err)
 {
     struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     char *path = (char *)malloc(PATH_LEN);
@@ -52,6 +53,11 @@ amisnap_delete_result amisnap_restore_delete(const char *dest_root, const amisna
      * or unprotected. */
     if (!is_link && !unchanged(path, x, fib)) {
         rc = AMISNAP_DELETE_CHANGED;
+        goto done;
+    }
+    if (keep) {
+        if (amisnap_undo_aside(&keep->fs, x->path, 1) == AMISNAP_OK) rc = AMISNAP_DELETE_DONE;
+        else *err = keep->ioerr;
         goto done;
     }
     if (DeleteFile((STRPTR)path) ||

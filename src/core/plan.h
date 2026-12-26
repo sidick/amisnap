@@ -45,6 +45,8 @@ typedef struct {
     size_t new_files, changed_files, same_files, new_dirs, blocked, names_cut;
     uint64_t bytes;
     int skip_same; /* set after init: what looks the same may not be written */
+    int keep_old;  /* set after init: what is replaced stays (undo.h) */
+    uint64_t list_bytes; /* roughly: undo.h's list */
 } amisnap_plan;
 
 /* AMISNAP_DIFF_* between a file or directory and what is there now. */

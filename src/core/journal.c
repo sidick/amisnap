@@ -6,6 +6,7 @@
 
 static const char head[] = "AmiSnap unfinished restore 1\nSNAPID ";
 static const char del[] = "DELETE\n";
+static const char keep[] = "KEEPOLD\n";
 static const char sub[] = "SUBTREE ";
 static const char tail[] = "\nEND\n";
 
@@ -20,6 +21,7 @@ int amisnap_journal_encode(const amisnap_journal *j, amisnap_buf *out)
     if (rc == AMISNAP_OK) rc = amisnap_buf_bytes(out, j->snapid, 16);
     if (rc == AMISNAP_OK) rc = amisnap_buf_bytes(out, "\n", 1);
     if (rc == AMISNAP_OK && j->with_delete) rc = amisnap_buf_bytes(out, del, LEN(del));
+    if (rc == AMISNAP_OK && j->keep_old) rc = amisnap_buf_bytes(out, keep, LEN(keep));
     /* Last, so that a path may hold anything. */
     if (rc == AMISNAP_OK && j->subtree) rc = amisnap_buf_bytes(out, sub, LEN(sub));
     if (rc == AMISNAP_OK && j->subtree) rc = amisnap_buf_bytes(out, j->subtree, strlen(j->subtree));
@@ -52,6 +54,7 @@ int amisnap_journal_decode(const uint8_t *data, size_t len, amisnap_journal *out
     data += 17;
     len -= 17;
     out->with_delete = take(&data, &len, del, LEN(del));
+    out->keep_old = take(&data, &len, keep, LEN(keep));
     if (take(&data, &len, sub, LEN(sub))) {
         if (len < LEN(tail) || memcmp(data + len - LEN(tail), tail, LEN(tail)) != 0) return AMISNAP_ERR_MALFORMED;
         len -= LEN(tail);
@@ -74,6 +77,7 @@ void amisnap_journal_free(amisnap_journal *j)
 int amisnap_journal_same(const amisnap_journal *a, const amisnap_journal *b)
 {
     return strcmp(a->snapid, b->snapid) == 0 && !a->with_delete == !b->with_delete &&
+           !a->keep_old == !b->keep_old &&
            strcmp(a->subtree ? a->subtree : "", b->subtree ? b->subtree : "") == 0;
 }
 

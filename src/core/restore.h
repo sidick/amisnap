@@ -78,6 +78,15 @@ typedef struct {
      * metadata is applied. For finishing a restore that was cut off. */
     int (*is_there)(void *user, const amisnap_entry_meta *entry);
 
+    /* Optional: called once, just before the first change to `dest`, the
+     * journal apart. */
+    int (*before_files)(void *user);
+
+    /* Optional: called for each file just before it replaces what has its
+     * name, to get that out of the way first (undo.h). Returns AMISNAP_OK, or
+     * an error: the file is then not written. */
+    int (*set_aside)(void *user, const amisnap_entry_meta *entry);
+
     /* Optional: journal.h's note. In `dest` from before the first file is
      * written until all is done but the outermost directory's metadata; left
      * there if the restore fails after it has begun writing. */
@@ -143,5 +152,9 @@ int amisnap_restore_snapshot(amisnap_backend *repo, amisnap_backend *dest,
 int amisnap_restore_plan(amisnap_backend *repo, const amisnap_repo_subkeys *subkeys, const char *snapid,
                           const amisnap_restore_options *opts,
                           int (*visit)(void *user, const amisnap_entry_meta *entry), void *user);
+
+/* Removes the journal of a restore into `dest` that was cut off, and what it
+ * hadn't finished writing. */
+int amisnap_restore_forget(amisnap_backend *dest);
 
 #endif /* AMISNAP_RESTORE_H */

@@ -33,7 +33,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 
 COPPERLINE=${COPPERLINE:-copperline}
 KICK=${KICK:-$ROOT/nondistribution/roms/a1200-kick31-40.68.rom}
-BENCH=${BENCH:-120}
+BENCH=${BENCH:-180}
 
 AMISNAP_BIN="$ROOT/build/AmiSnap"
 STAGE_BIN="$ROOT/build/copperline-fixtures/stage"
@@ -209,6 +209,29 @@ if grep -hE "^/(amisnap-restore.tmp|zz|zx|E/soft2) " "$HERE/results/resume-show.
 fi
 if [ -e "$HERE/repo/amisnap.lock" ]; then
     echo "FAIL: the repository was left locked"
+    fail=1
+fi
+# UNDO: everything as it was, dates and protection included.
+for u in undo undo2; do
+    sort "$HERE/results/$u-before.log" > "$HERE/results/$u-before.txt"
+    if ! sort "$HERE/results/$u-after.log" | diff "$HERE/results/$u-before.txt" -; then
+        echo "FAIL: UNDO ($u) did not bring back what was there"
+        fail=1
+    fi
+done
+check_log undo-break.log "ACTION=UNDO takes it back$"
+check_log undo-dry.log "nothing was changed (DRYRUN)$"
+check_log undo-dry.log "^Bring back: D/sub/deep$"
+check_log undo.log "^Undo Restored:Del: [1-9]"
+check_log undo2-resume.log "^What was replaced or deleted is in amisnap-undo"
+check_log undo2-compare.log "^Compare .*: 0 added, 0 removed, 0 changed, 0 with other metadata, "
+check_log undo2-refused.log "Nothing was written$"
+check_log undo2.log "^Undo Restored:Del: [1-9]"
+check_log undo3-cut.log "Nothing was changed. The old files are in amisnap-undo/old$"
+check_log undo3-resume.log "^AmiSnap: amisnap-undo/list is damaged or gone"
+check_log undo-none.log "^There is nothing to undo"
+if grep -hE "Not undone|Not deleted|Changed since|still in" "$HERE/results/undo.log" "$HERE/results/undo2.log"; then
+    echo "FAIL: UNDO left something undone"
     fail=1
 fi
 # COMPARE: nothing right after SNAPSHOT and RESTORE, then what `links EDIT` did.
